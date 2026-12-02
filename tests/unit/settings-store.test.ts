@@ -87,6 +87,19 @@ describe('SettingsStore', () => {
     expect(all['pet.activeCharacterId']).toBe('roa-cat');
     expect(all['pet.alwaysOnTop']).toBe(true);
     expect(all['pet.visible']).toBe(true);
+    expect(all['ai.provider']).toBe('disabled');
+    expect(all['ai.model']).toBe('gemini-4-hydrogen');
+  });
+
+  it('loads legacy persisted ai.model rows without throwing', () => {
+    tableData.set('ai.model', {
+      key: 'ai.model',
+      value_json: JSON.stringify('gemini-3.8-flash'),
+      updated_at: 1000,
+    });
+    const legacyStore = new SettingsStore(mockDb);
+    expect(() => legacyStore.getAll()).not.toThrow();
+    expect(legacyStore.get('ai.model')).toBe('gemini-3.8-flash');
   });
 
   it('emits change event when settings are updated', () => {

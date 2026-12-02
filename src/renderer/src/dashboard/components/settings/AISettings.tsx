@@ -195,10 +195,15 @@ export const AISettings: React.FC<AISettingsProps> = ({
         {aiFeedback && (
           <div
             className={`text-xs p-3 rounded-roa border ${
-              aiFeedback.includes('successfully') || aiFeedback.includes('verified') || aiFeedback.includes('saved')
-                ? 'bg-roa-raised border-roa-sage text-roa-sage'
-                : aiFeedback.includes('limit') || aiFeedback.includes('unavailable') || aiFeedback.includes('rate')
+              aiFeedback.includes('failed') ||
+              aiFeedback.includes('Invalid') ||
+              aiFeedback.includes('limit') ||
+              aiFeedback.includes('unavailable') ||
+              aiFeedback.includes('rate') ||
+              aiFeedback.includes('could not reach')
                 ? 'bg-roa-raised border-roa-clay text-roa-clay'
+                : aiFeedback.includes('successfully') || aiFeedback.includes('verified')
+                ? 'bg-roa-raised border-roa-sage text-roa-sage'
                 : 'bg-roa-raised border-roa-border text-roa-text-secondary'
             }`}
           >

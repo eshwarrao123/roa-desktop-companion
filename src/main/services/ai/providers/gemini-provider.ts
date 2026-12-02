@@ -8,18 +8,298 @@ import { buildSystemPrompt } from '../system-prompt';
 
 /**
  * Internal Gemini model policy.
- * This is the single authoritative default — never exposed to the user.
- * Change this here only when the Gemini API releases a newer stable flash alias.
+ * Gemini 4 Hydrogen is the sole supported Gemini model for ROA.
  */
-export const GEMINI_DEFAULT_MODEL = 'gemini-3.8-flash';
+export const GEMINI_DEFAULT_MODEL = 'gemini-4-hydrogen';
 
-function sanitizeError(errorStr: string, apiKey?: string): string {
+export const GEMINI_TEST_TIMEOUT_MS = 15_000;
+export const GEMINI_CHAT_TIMEOUT_MS = 50_000;
+export const GEMINI_CHAT_OVERALL_TIMEOUT_MS = 60_000;
+export const GEMINI_CHAT_MAX_RETRIES = 2;
+export const MAX_TOOL_ROUNDS = 6;
+
+const NETWORK_ERROR_CODES = new Set([
+  'ENOTFOUND',
+  'ECONNREFUSED',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'ECONNRESET',
+  'EAI_AGAIN',
+]);
+
+const TIMEOUT_ERROR_CODES = new Set([
+  'ETIMEDOUT',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT',
+]);
+
+export function sanitizeError(errorStr: string, apiKey?: string): string {
   let sanitized = errorStr;
   if (apiKey && apiKey.trim().length > 4) {
     sanitized = sanitized.split(apiKey.trim()).join('[REDACTED_KEY]');
   }
-  sanitized = sanitized.replace(/AIza[0-9A-Za-z-_]{35}/g, '[REDACTED_KEY]');
+  sanitized = sanitized.replace(/AIza[0-9A-Za-z-_]{20,}/g, '[REDACTED_KEY]');
+  sanitized = sanitized.replace(
+    /(x-goog-api-key["':\s=]+)[^\s"',;}]+/gi,
+    '$1[REDACTED_KEY]'
+  );
+  sanitized = sanitized.replace(
+    /(Bearer\s+)[A-Za-z0-9\-._~+/]+=*/gi,
+    '$1[REDACTED]'
+  );
   return sanitized;
+}
+
+interface ClassifiedGeminiError {
+  status: AIProviderStatus;
+  sanitizedMessage: string;
+  testError: string;
+  chatError: string;
+}
+
+function extractNestedErrorCode(err: unknown): string | undefined {
+  let current: any = err;
+  for (let depth = 0; depth < 4 && current && typeof current === 'object'; depth++) {
+    if (typeof current.code === 'string' && current.code) {
+      return current.code;
+    }
+    current = current.cause;
+  }
+  return undefined;
+}
+
+function classifyGeminiError(err: unknown, apiKey?: string): ClassifiedGeminiError {
+  const anyErr = err as any;
+  const rawMessage = err instanceof Error ? err.message : String(err ?? '');
+  const sanitized = sanitizeError(rawMessage, apiKey);
+  const errName = typeof anyErr?.name === 'string' ? anyErr.name : '';
+  const httpStatus: number | undefined =
+    anyErr?.status ??
+    anyErr?.statusCode ??
+    (anyErr?.response ? anyErr.response.status : undefined);
+  const errCode = extractNestedErrorCode(err);
+
+  // 1. Invalid credential / Unauthenticated (401)
+  if (
+    httpStatus === 401 ||
+    errName === 'AuthenticationError' ||
+    sanitized.includes('API_KEY_INVALID') ||
+    sanitized.includes('API key not valid') ||
+    sanitized.includes('UNAUTHENTICATED')
+  ) {
+    return {
+      status: 'invalid_credential',
+      sanitizedMessage: sanitized,
+      testError: 'Invalid API key. Please check your key from Google AI Studio.',
+      chatError: 'Your Gemini API key is no longer valid. Please update it in Settings.',
+    };
+  }
+
+  // 2. Unauthorized / Permission denied (403)
+  if (
+    httpStatus === 403 ||
+    errName === 'PermissionDeniedError' ||
+    sanitized.includes('PERMISSION_DENIED') ||
+    /\bunauthorized\b/i.test(sanitized)
+  ) {
+    return {
+      status: 'invalid_credential',
+      sanitizedMessage: sanitized,
+      testError:
+        'Unauthorized: This API key does not have permission to access the Gemini API or the service is not enabled.',
+      chatError:
+        'Your Gemini API key does not have permission to access Gemini 4 Hydrogen. Please check your key permissions in Google AI Studio.',
+    };
+  }
+
+  // 3a. Daily quota exhausted (free tier limit reached)
+  const isDailyQuota =
+    (httpStatus === 429 &&
+      (/\bper day\b/i.test(sanitized) ||
+        /\bdaily\b/i.test(sanitized) ||
+        sanitized.includes('Free Tier'))) ||
+    /requests per day/i.test(sanitized);
+
+  if (isDailyQuota) {
+    return {
+      status: 'daily_quota_exceeded',
+      sanitizedMessage: sanitized,
+      testError:
+        "Gemini's free daily limit has been reached. Your API key is still valid. " +
+        "You can continue using ROA's local features and try Gemini again after the quota resets.",
+      chatError:
+        "Gemini's free daily limit has been reached. Your API key is still valid. " +
+        "You can continue using ROA's local features and try Gemini again after the quota resets.",
+    };
+  }
+
+  // 3b. Transient rate limit (429)
+  if (
+    httpStatus === 429 ||
+    errName === 'RateLimitError' ||
+    sanitized.includes('RESOURCE_EXHAUSTED') ||
+    /\bquota\b/i.test(sanitized) ||
+    /\brate limit\b/i.test(sanitized)
+  ) {
+    return {
+      status: 'rate_limited',
+      sanitizedMessage: sanitized,
+      testError: 'Request rate limit reached. Please wait a moment and try again.',
+      chatError: 'Gemini is temporarily rate-limited. Please try again shortly.',
+    };
+  }
+
+  // 4a. Request timeout
+  if (
+    errName === 'APIConnectionTimeoutError' ||
+    errName === 'TimeoutError' ||
+    (errCode && TIMEOUT_ERROR_CODES.has(errCode)) ||
+    /\btimed out\b/i.test(sanitized) ||
+    /\btimeout\b/i.test(sanitized)
+  ) {
+    return {
+      status: 'temporarily_unavailable',
+      sanitizedMessage: sanitized,
+      testError: 'Connection timed out while reaching Gemini. Please try again in a moment.',
+      chatError: 'Gemini took too long to respond. Please try again shortly.',
+    };
+  }
+
+  // 4b. Network error / Offline
+  if (
+    errName === 'APIConnectionError' ||
+    (errCode && NETWORK_ERROR_CODES.has(errCode)) ||
+    sanitized.includes('fetch failed') ||
+    sanitized.includes('NetworkError') ||
+    sanitized.includes('getaddrinfo') ||
+    sanitized.includes('Connection error') ||
+    /\bnetwork\b/i.test(sanitized)
+  ) {
+    return {
+      status: 'offline',
+      sanitizedMessage: sanitized,
+      testError:
+        'Network error: Unable to reach Gemini API servers. Please check your internet connection.',
+      chatError: "ROA can't reach Gemini right now. Check your internet connection.",
+    };
+  }
+
+  // 5. Service temporarily unavailable (503 / 502 / 504 / high demand)
+  if (
+    httpStatus === 503 ||
+    httpStatus === 502 ||
+    httpStatus === 504 ||
+    sanitized.includes('503') ||
+    sanitized.includes('Service Unavailable') ||
+    /\boverloaded\b/i.test(sanitized) ||
+    /\bhigh demand\b/i.test(sanitized)
+  ) {
+    return {
+      status: 'temporarily_unavailable',
+      sanitizedMessage: sanitized,
+      testError:
+        'Gemini is temporarily unavailable due to high demand. Your key is valid — try again in a moment.',
+      chatError: 'Gemini is temporarily unavailable. Please try again shortly.',
+    };
+  }
+
+  // 6. Missing or unavailable resource (404)
+  if (
+    httpStatus === 404 ||
+    errName === 'NotFoundError' ||
+    sanitized.includes('NOT_FOUND') ||
+    sanitized.includes('models/') ||
+    /\bnot found\b/i.test(sanitized)
+  ) {
+    return {
+      status: 'error',
+      sanitizedMessage: sanitized,
+      testError:
+        'API configuration error: The Gemini 4 Hydrogen model or service endpoint was not found. Please verify your key at Google AI Studio.',
+      chatError:
+        'Gemini 4 Hydrogen could not be reached (404). Please verify your API key configuration in Settings.',
+    };
+  }
+
+  // 7. Invalid request parameters (400)
+  if (
+    httpStatus === 400 ||
+    errName === 'BadRequestError' ||
+    sanitized.includes('INVALID_ARGUMENT')
+  ) {
+    return {
+      status: 'error',
+      sanitizedMessage: sanitized,
+      testError: 'API configuration error: Invalid request parameters.',
+      chatError:
+        'Gemini rejected the request parameters. Please try rephrasing or clearing the conversation.',
+    };
+  }
+
+  // 8. Unknown / unexpected error — do not expose raw SDK internals to renderer
+  return {
+    status: 'error',
+    sanitizedMessage: sanitized,
+    testError: 'Gemini API error: Unable to verify connection. Please try again.',
+    chatError: 'An unexpected error occurred while reaching Gemini. Please try again.',
+  };
+}
+
+interface PendingFunctionCall {
+  id: string;
+  name: string;
+  args: Record<string, unknown>;
+}
+
+function extractPendingFunctionCalls(
+  steps: Array<Record<string, any>> | undefined,
+  executedCallIds: Set<string>,
+  roundIndex: number
+): PendingFunctionCall[] {
+  if (!Array.isArray(steps) || steps.length === 0) {
+    return [];
+  }
+
+  const completedResultCallIds = new Set<string>();
+  let startIndex = 0;
+
+  for (let i = 0; i < steps.length; i++) {
+    const step = steps[i];
+    if (step?.type === 'function_result' && typeof step.call_id === 'string') {
+      completedResultCallIds.add(step.call_id);
+      startIndex = i + 1;
+    } else if (step?.type === 'user_input') {
+      startIndex = i + 1;
+    }
+  }
+
+  const pending: PendingFunctionCall[] = [];
+  for (let i = startIndex; i < steps.length; i++) {
+    const step = steps[i];
+    if (step?.type !== 'function_call') {
+      continue;
+    }
+
+    const callId =
+      typeof step.id === 'string' && step.id.trim()
+        ? step.id.trim()
+        : `call_r${roundIndex}_${pending.length}`;
+
+    if (executedCallIds.has(callId) || completedResultCallIds.has(callId)) {
+      continue;
+    }
+
+    const name = typeof step.name === 'string' ? step.name.trim() : '';
+    const args =
+      step.arguments && typeof step.arguments === 'object' && !Array.isArray(step.arguments)
+        ? (step.arguments as Record<string, unknown>)
+        : {};
+
+    pending.push({ id: callId, name, args });
+  }
+
+  return pending;
 }
 
 export class GeminiProvider implements AIProvider {
@@ -27,23 +307,28 @@ export class GeminiProvider implements AIProvider {
   private credentialStore: CredentialStore;
   private toolRegistry: ToolRegistry;
   private toolContext: ToolContext;
-  private model: string;
+  private readonly model: string = GEMINI_DEFAULT_MODEL;
   private lastStatus: AIProviderStatus = 'not_configured';
 
   constructor(
     credentialStore: CredentialStore,
     toolRegistry: ToolRegistry,
     toolContext: ToolContext,
-    model = GEMINI_DEFAULT_MODEL
+    model: string = GEMINI_DEFAULT_MODEL
   ) {
     this.credentialStore = credentialStore;
     this.toolRegistry = toolRegistry;
     this.toolContext = toolContext;
-    this.model = model;
+    if (model !== GEMINI_DEFAULT_MODEL) {
+      console.warn(
+        `[GeminiProvider] Ignoring non-Hydrogen model "${model}"; enforcing "${GEMINI_DEFAULT_MODEL}".`
+      );
+    }
+    this.model = GEMINI_DEFAULT_MODEL;
   }
 
-  public setModel(model: string): void {
-    this.model = model;
+  public getModel(): string {
+    return this.model;
   }
 
   public async isConfigured(): Promise<boolean> {
@@ -88,158 +373,30 @@ export class GeminiProvider implements AIProvider {
 
     try {
       const client = new GoogleGenAI({ apiKey: key.trim() });
-      await client.interactions.create({
-        model: this.model,
-        input: 'Test connection. Respond with OK.',
-      });
+      await client.interactions.create(
+        {
+          model: this.model,
+          input: 'Test connection. Respond with OK.',
+          generation_config: {
+            thinking_level: 'low',
+          },
+        },
+        {
+          timeout: GEMINI_TEST_TIMEOUT_MS,
+          maxRetries: 0,
+        }
+      );
 
       this.lastStatus = 'connected';
       return { success: true };
-    } catch (err: any) {
-      const rawMessage = String(err?.message || err || '');
-      const sanitized = sanitizeError(rawMessage, key);
-      const status =
-        err?.status ||
-        err?.statusCode ||
-        (err?.response ? err.response.status : undefined);
-      const errCode =
-        err?.code || (err?.cause ? (err.cause as any).code : undefined);
-
-      console.error('[GeminiProvider] Connection test error:', sanitized);
-
-      // 1. Invalid credential / Unauthenticated
-      if (
-        status === 401 ||
-        sanitized.includes('API_KEY_INVALID') ||
-        sanitized.includes('API key not valid') ||
-        sanitized.includes('UNAUTHENTICATED')
-      ) {
-        this.lastStatus = 'invalid_credential';
-        return {
-          success: false,
-          error: 'Invalid API key. Please check your key from Google AI Studio.',
-          code: 'invalid_credential',
-        };
-      }
-
-      // 2. Unauthorized / Permission denied
-      if (
-        status === 403 ||
-        sanitized.includes('PERMISSION_DENIED') ||
-        sanitized.includes('unauthorized')
-      ) {
-        this.lastStatus = 'invalid_credential';
-        return {
-          success: false,
-          error:
-            'Unauthorized: This API key does not have permission to access the Gemini API or the service is not enabled.',
-          code: 'invalid_credential',
-        };
-      }
-
-      // 3a. Daily quota exhausted (free tier limit reached)
-      const isDailyQuota =
-        (status === 429 &&
-          (sanitized.includes('per day') ||
-            sanitized.includes('daily') ||
-            sanitized.includes('Free Tier'))) ||
-        sanitized.includes('requests per day');
-
-      if (isDailyQuota) {
-        this.lastStatus = 'daily_quota_exceeded';
-        return {
-          success: false,
-          error:
-            "Gemini's free daily limit has been reached. Your API key is still valid. " +
-            "You can continue using ROA's local features and try Gemini again after the quota resets.",
-          code: 'daily_quota_exceeded',
-        };
-      }
-
-      // 3b. Transient rate limit (not a daily quota)
-      if (
-        status === 429 ||
-        sanitized.includes('RESOURCE_EXHAUSTED') ||
-        sanitized.includes('quota') ||
-        sanitized.includes('rate limit')
-      ) {
-        this.lastStatus = 'rate_limited';
-        return {
-          success: false,
-          error:
-            'Request rate limit reached. Please wait a moment and try again.',
-          code: 'rate_limited',
-        };
-      }
-
-      // 4. Network error / Offline
-      if (
-        errCode === 'ENOTFOUND' ||
-        errCode === 'ECONNREFUSED' ||
-        errCode === 'ETIMEDOUT' ||
-        errCode === 'EHOSTUNREACH' ||
-        sanitized.includes('fetch failed') ||
-        sanitized.includes('NetworkError') ||
-        sanitized.includes('network') ||
-        sanitized.includes('getaddrinfo') ||
-        sanitized.includes('UND_ERR_CONNECT_TIMEOUT')
-      ) {
-        this.lastStatus = 'offline';
-        return {
-          success: false,
-          error:
-            'Network error: Unable to reach Gemini API servers. Please check your internet connection.',
-          code: 'offline',
-        };
-      }
-
-      // 4b. Service temporarily unavailable (503 / high demand)
-      if (
-        status === 503 ||
-        sanitized.includes('503') ||
-        sanitized.includes('Service Unavailable') ||
-        sanitized.includes('overloaded') ||
-        sanitized.includes('high demand')
-      ) {
-        this.lastStatus = 'temporarily_unavailable';
-        return {
-          success: false,
-          error:
-            'Gemini is temporarily unavailable due to high demand. Your key is valid — try again in a moment.',
-          code: 'temporarily_unavailable',
-        };
-      }
-
-      // 5. Provider / API configuration error
-      if (
-        status === 404 ||
-        sanitized.includes('NOT_FOUND') ||
-        sanitized.includes('models/') ||
-        sanitized.includes('not found')
-      ) {
-        this.lastStatus = 'error';
-        return {
-          success: false,
-          error: `API configuration error: The Gemini service could not be reached. Please verify your key at Google AI Studio.`,
-          code: 'error',
-        };
-      }
-
-      if (status === 400 || sanitized.includes('INVALID_ARGUMENT')) {
-        this.lastStatus = 'error';
-        return {
-          success: false,
-          error: `API configuration error: Invalid request parameters (${sanitized}).`,
-          code: 'error',
-        };
-      }
-
-      // 6. Unknown / unexpected error
-      this.lastStatus = 'error';
+    } catch (err: unknown) {
+      const classified = classifyGeminiError(err, key);
+      console.error('[GeminiProvider] Connection test error:', classified.sanitizedMessage);
+      this.lastStatus = classified.status;
       return {
         success: false,
-        error: `Gemini API error: ${sanitized}`,
-        code: 'error',
+        error: classified.testError,
+        code: classified.status,
       };
     }
   }
@@ -250,11 +407,12 @@ export class GeminiProvider implements AIProvider {
     onToolActivity?: (activity: ToolActivity) => void
   ): Promise<AIChatResult> {
     const apiKey = await this.credentialStore.getApiKey();
-    if (!apiKey) {
+    if (!apiKey || !apiKey.trim()) {
       throw new Error('Gemini API key is not configured.');
     }
 
-    const client = new GoogleGenAI({ apiKey });
+    const trimmedKey = apiKey.trim();
+    const client = new GoogleGenAI({ apiKey: trimmedKey });
     const systemInstruction = buildSystemPrompt(character);
     const tools = this.toolRegistry.getFunctionDeclarations();
 
@@ -268,119 +426,189 @@ export class GeminiProvider implements AIProvider {
 
     const toolCalls: Array<{ id: string; name: string; args: Record<string, unknown> }> = [];
     const toolResults: Array<{ callId: string; name: string; result: unknown }> = [];
+    const executedCallIds = new Set<string>();
 
     try {
-      console.log('[GeminiProvider] Starting chat request...');
-      
-      // Wrap the API call with a timeout to prevent indefinite hanging
-      // 60 seconds is reasonable for AI responses including potential tool execution
-      const REQUEST_TIMEOUT_MS = 60000;
-      
       let currentInteraction = await this.withTimeout(
-        client.interactions.create({
-          model: this.model,
-          system_instruction: systemInstruction,
-          input: prompt,
-          tools,
-        }),
-        REQUEST_TIMEOUT_MS,
+        client.interactions.create(
+          {
+            model: this.model,
+            system_instruction: systemInstruction,
+            input: prompt,
+            tools,
+          },
+          {
+            timeout: GEMINI_CHAT_TIMEOUT_MS,
+            maxRetries: GEMINI_CHAT_MAX_RETRIES,
+          }
+        ),
+        GEMINI_CHAT_OVERALL_TIMEOUT_MS,
         'Initial Gemini API request timed out'
       );
-      
-      console.log('[GeminiProvider] Received initial response, checking for tool calls...');
 
-      // Check if model requested function calls
-      let hasFunctionCalls = false;
-      if (currentInteraction.steps) {
-        for (const step of currentInteraction.steps) {
-          if (step.type === 'function_call') {
-            hasFunctionCalls = true;
-            const callId = (step as any).id || `call_${Date.now()}`;
-            const name = (step as any).name;
-            const args = ((step as any).arguments || {}) as Record<string, unknown>;
+      let round = 0;
+      let reachedMaxToolRounds = false;
 
-            toolCalls.push({ id: callId, name, args });
-
-            onToolActivity?.({
-              toolName: name,
-              status: 'running',
-              label: `Executing ${name}...`,
-            });
-
-            // Execute tool through allowlisted registry
-            const execution = await this.toolRegistry.execute(name, args, this.toolContext);
-
-            if (execution.success) {
-              onToolActivity?.({
-                toolName: name,
-                status: 'completed',
-                label: `Completed ${name}`,
-              });
-            } else {
-              onToolActivity?.({
-                toolName: name,
-                status: 'error',
-                label: `Failed: ${execution.error}`,
-              });
-            }
-
-            const resultPayload = execution.success ? execution.result : { error: execution.error };
-            toolResults.push({ callId, name, result: resultPayload });
-
-            // Send function result back to Gemini to produce final response
-            try {
-              console.log(`[GeminiProvider] Submitting tool result for ${name}...`);
-              currentInteraction = await this.withTimeout(
-                client.interactions.create({
-                  model: this.model,
-                  input: [
-                    {
-                      type: 'function_result',
-                      name,
-                      call_id: callId,
-                      result: [{ type: 'text', text: JSON.stringify(resultPayload) }],
-                    },
-                  ],
-                  tools,
-                  previous_interaction_id: currentInteraction.id,
-                }),
-                REQUEST_TIMEOUT_MS,
-                'Tool result submission timed out'
-              );
-              console.log('[GeminiProvider] Received response after tool execution');
-            } catch (resubmitErr) {
-              console.error('[GeminiProvider] Error submitting function result:', resubmitErr);
-              // On resubmit error, don't break - try to extract any available output
-              break;
-            }
-          }
+      while (true) {
+        if (currentInteraction.status === 'failed' || (currentInteraction.errors && currentInteraction.errors.length > 0)) {
+          const interactionErrMsg = currentInteraction.errors?.[0]?.message || 'Gemini interaction failed.';
+          throw new Error(interactionErrMsg);
         }
+
+        const pendingCalls = extractPendingFunctionCalls(
+          currentInteraction.steps as Array<Record<string, any>> | undefined,
+          executedCallIds,
+          round + 1
+        );
+
+        if (pendingCalls.length === 0) {
+          break;
+        }
+
+        if (round >= MAX_TOOL_ROUNDS) {
+          reachedMaxToolRounds = true;
+          break;
+        }
+
+        round += 1;
+        const functionResultSteps: Array<{
+          type: 'function_result';
+          call_id: string;
+          name?: string;
+          is_error?: boolean;
+          result: Array<{ type: 'text'; text: string }>;
+        }> = [];
+
+        for (const call of pendingCalls) {
+          executedCallIds.add(call.id);
+
+          if (!call.name) {
+            const invalidError = 'Invalid tool call: missing tool name.';
+            toolResults.push({
+              callId: call.id,
+              name: 'unknown_tool',
+              result: { error: invalidError },
+            });
+            functionResultSteps.push({
+              type: 'function_result',
+              call_id: call.id,
+              name: 'unknown_tool',
+              is_error: true,
+              result: [{ type: 'text', text: JSON.stringify({ error: invalidError }) }],
+            });
+            continue;
+          }
+
+          toolCalls.push({ id: call.id, name: call.name, args: call.args });
+
+          onToolActivity?.({
+            toolName: call.name,
+            status: 'running',
+            label: `Executing ${call.name}...`,
+          });
+
+          // Execute tool through allowlisted registry
+          const execution = await this.toolRegistry.execute(call.name, call.args, this.toolContext);
+
+          if (execution.success) {
+            onToolActivity?.({
+              toolName: call.name,
+              status: 'completed',
+              label: `Completed ${call.name}`,
+            });
+          } else {
+            onToolActivity?.({
+              toolName: call.name,
+              status: 'error',
+              label: `Failed: ${execution.error}`,
+            });
+          }
+
+          const resultPayload = execution.success ? execution.result : { error: execution.error };
+          toolResults.push({ callId: call.id, name: call.name, result: resultPayload });
+
+          functionResultSteps.push({
+            type: 'function_result',
+            call_id: call.id,
+            name: call.name,
+            is_error: !execution.success,
+            result: [{ type: 'text', text: JSON.stringify(resultPayload) }],
+          });
+        }
+
+        if (!currentInteraction.id) {
+          throw new Error('Incomplete Gemini interaction: missing interaction ID for tool continuation.');
+        }
+
+        // Submit all function results from this round together, chained via previous_interaction_id
+        currentInteraction = await this.withTimeout(
+          client.interactions.create(
+            {
+              model: this.model,
+              input: functionResultSteps,
+              tools,
+              previous_interaction_id: currentInteraction.id,
+            },
+            {
+              timeout: GEMINI_CHAT_TIMEOUT_MS,
+              maxRetries: GEMINI_CHAT_MAX_RETRIES,
+            }
+          ),
+          GEMINI_CHAT_OVERALL_TIMEOUT_MS,
+          'Tool result submission timed out'
+        );
       }
 
       // Extract final text response
-      let finalText = currentInteraction.output_text;
-      
-      // Handle empty or missing output_text
-      if (!finalText || finalText.trim() === '') {
-        if (hasFunctionCalls && toolResults.length > 0) {
-          // Tool was executed but model didn't provide follow-up text.
-          // Check if we have any successful tool results to report.
-          const successfulTools = toolResults.filter(tr => {
+      let finalText =
+        typeof currentInteraction.output_text === 'string'
+          ? currentInteraction.output_text.trim()
+          : '';
+
+      if (reachedMaxToolRounds) {
+        const executedSummary =
+          toolResults.length > 0
+            ? ` (${Array.from(new Set(toolResults.map((tr) => tr.name))).join(', ')})`
+            : '';
+        if (!finalText) {
+          finalText = `I completed the executed actions${executedSummary}, but stopped because the request exceeded the maximum number of tool-calling steps (${MAX_TOOL_ROUNDS}).`;
+        }
+      } else if (!finalText) {
+        const status = currentInteraction.status;
+        const isIncompleteStatus =
+          status === 'requires_action' ||
+          status === 'in_progress' ||
+          status === 'incomplete' ||
+          status === 'cancelled' ||
+          status === 'budget_exceeded' ||
+          status === 'queued';
+
+        if (toolResults.length > 0) {
+          const successfulTools = toolResults.filter((tr) => {
             const result = tr.result as any;
             return !result?.error;
           });
-          
-          if (successfulTools.length > 0) {
-            // Provide a helpful message indicating the action was completed
-            const toolNames = successfulTools.map(tr => tr.name).join(', ');
-            finalText = `I completed the requested action (${toolNames}), but the model did not provide a follow-up response. The action was successful.`;
+          const failedTools = toolResults.filter((tr) => {
+            const result = tr.result as any;
+            return Boolean(result?.error);
+          });
+
+          if (successfulTools.length > 0 && failedTools.length === 0) {
+            const toolNames = successfulTools.map((tr) => tr.name).join(', ');
+            finalText = `I completed the requested action (${toolNames}), but Gemini did not provide a follow-up message.`;
+          } else if (successfulTools.length > 0 && failedTools.length > 0) {
+            const okNames = successfulTools.map((tr) => tr.name).join(', ');
+            const errNames = failedTools.map((tr) => tr.name).join(', ');
+            finalText = `I completed ${okNames}, while ${errNames} failed, and Gemini did not provide a follow-up message.`;
           } else {
-            // Tool execution failed or returned errors
-            finalText = 'I attempted to process your request, but did not receive a complete response from the model.';
+            finalText =
+              'I attempted the requested action, but the tool call failed and Gemini did not provide a follow-up message.';
           }
+        } else if (isIncompleteStatus) {
+          finalText = `Gemini stopped before completing the response (status: ${status}). Please try again.`;
         } else {
-          // No tool calls and no text - genuine empty response
-          finalText = 'I received your message, but the model returned an empty response. Please try again.';
+          finalText =
+            'I received your message, but the model returned an empty response. Please try again.';
         }
       }
 
@@ -392,89 +620,11 @@ export class GeminiProvider implements AIProvider {
         toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
         toolResults: toolResults.length > 0 ? toolResults : undefined,
       };
-    } catch (err: any) {
-      // Classify the chat error and update service status accordingly.
-      // Credential is NOT invalidated by transient service failures.
-      const rawMessage = String(err?.message || err || '');
-      const sanitized = sanitizeError(rawMessage, apiKey);
-      const status =
-        err?.status ||
-        err?.statusCode ||
-        (err?.response ? err.response.status : undefined);
-      const errCode =
-        err?.code || (err?.cause ? (err.cause as any).code : undefined);
-
-      console.error('[GeminiProvider] Chat error:', sanitized);
-
-      // Request timeout
-      if (sanitized.includes('timed out')) {
-        this.lastStatus = 'error';
-        throw new Error('The request took too long to complete. Gemini may be experiencing delays. Please try again.');
-      }
-
-      // Daily quota exhausted
-      const isDailyQuota =
-        (status === 429 &&
-          (sanitized.includes('per day') ||
-            sanitized.includes('daily') ||
-            sanitized.includes('Free Tier'))) ||
-        sanitized.includes('requests per day');
-
-      if (isDailyQuota) {
-        this.lastStatus = 'daily_quota_exceeded';
-        throw new Error(
-          "Gemini's free daily limit has been reached. Your API key is still valid. " +
-          "You can continue using ROA's local features and try Gemini again after the quota resets."
-        );
-      }
-
-      // Transient rate limit
-      if (status === 429 || sanitized.includes('RESOURCE_EXHAUSTED') || sanitized.includes('rate limit')) {
-        this.lastStatus = 'rate_limited';
-        throw new Error('Gemini is temporarily rate-limited. Please try again shortly.');
-      }
-
-      // 503 / high demand / service unavailable
-      if (
-        status === 503 ||
-        sanitized.includes('503') ||
-        sanitized.includes('Service Unavailable') ||
-        sanitized.includes('overloaded') ||
-        sanitized.includes('high demand')
-      ) {
-        this.lastStatus = 'temporarily_unavailable';
-        throw new Error('Gemini is temporarily unavailable. Please try again shortly.');
-      }
-
-      // Network / offline
-      if (
-        errCode === 'ENOTFOUND' ||
-        errCode === 'ECONNREFUSED' ||
-        errCode === 'ETIMEDOUT' ||
-        errCode === 'EHOSTUNREACH' ||
-        sanitized.includes('fetch failed') ||
-        sanitized.includes('NetworkError') ||
-        sanitized.includes('getaddrinfo') ||
-        sanitized.includes('UND_ERR_CONNECT_TIMEOUT')
-      ) {
-        this.lastStatus = 'offline';
-        throw new Error("ROA can't reach Gemini right now. Check your internet connection.");
-      }
-
-      // Credential errors during chat (e.g. key revoked mid-session)
-      if (
-        status === 401 ||
-        sanitized.includes('API_KEY_INVALID') ||
-        sanitized.includes('API key not valid') ||
-        sanitized.includes('UNAUTHENTICATED')
-      ) {
-        this.lastStatus = 'invalid_credential';
-        throw new Error('Your Gemini API key is no longer valid. Please update it in Settings.');
-      }
-
-      // Unknown / other errors — do not expose raw SDK detail
-      this.lastStatus = 'error';
-      throw new Error('An unexpected error occurred while reaching Gemini. Please try again.');
+    } catch (err: unknown) {
+      const classified = classifyGeminiError(err, trimmedKey);
+      console.error('[GeminiProvider] Chat error:', classified.sanitizedMessage);
+      this.lastStatus = classified.status;
+      throw new Error(classified.chatError);
     }
   }
 

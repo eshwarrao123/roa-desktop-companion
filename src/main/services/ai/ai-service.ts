@@ -14,7 +14,7 @@ import { CredentialStore, getCredentialStore } from './credential-store';
 import { ToolRegistry } from './tools/registry';
 import { registerDefaultTools } from './tools/implementations';
 import { AIProvider } from './providers/provider.interface';
-import { GeminiProvider, GEMINI_DEFAULT_MODEL } from './providers/gemini-provider';
+import { GeminiProvider, GEMINI_DEFAULT_MODEL, sanitizeError } from './providers/gemini-provider';
 import { DisabledProvider } from './providers/disabled-provider';
 import { SettingsStore } from '../settings-store';
 import { CharacterRegistry } from '../character-registry';
@@ -76,7 +76,10 @@ export class AIService extends EventEmitter {
     // 3. Ensure default conversation exists
     this.ensureDefaultConversation();
 
-    // 4. No model change listener needed — model is centrally managed.
+    // 4. Enforce Gemini 4 Hydrogen model policy over stale persisted settings (e.g. gemini-3.8-flash)
+    if (this.settingsStore.get('ai.model') !== GEMINI_DEFAULT_MODEL) {
+      this.settingsStore.set('ai.model', GEMINI_DEFAULT_MODEL);
+    }
   }
 
   private ensureDefaultConversation(): void {
@@ -108,18 +111,23 @@ export class AIService extends EventEmitter {
     const providerSetting = this.settingsStore.get('ai.provider');
     const isConfigured = await this.credentialStore.hasApiKey();
     const maskedKey = await this.credentialStore.getMaskedKey();
+    const geminiStatus = await this.geminiProvider.getStatus();
 
-    let status: AIProviderStatus = 'not_configured';
-    if (providerSetting === 'gemini') {
-      status = await this.geminiProvider.getStatus();
-    }
+    const status: AIProviderStatus =
+      providerSetting === 'gemini' ? geminiStatus : 'not_configured';
+
+    const meta = this.db
+      .prepare('SELECT last_tested_at, last_error_category FROM ai_provider_metadata WHERE provider_id = ?')
+      .get('gemini') as { last_tested_at?: number; last_error_category?: string } | undefined;
 
     // Derive credential status independently of transient service errors.
-    // Only mark as 'invalid' when the provider explicitly reports invalid_credential.
-    // Otherwise, if configured and not explicitly invalid, assume 'verified'.
+    // Mark as 'invalid' when the provider or persisted test metadata reports invalid_credential.
     let credentialStatus: AICredentialStatus = 'not_configured';
     if (isConfigured) {
-      credentialStatus = status === 'invalid_credential' ? 'invalid' : 'verified';
+      const hasInvalidCredential =
+        geminiStatus === 'invalid_credential' ||
+        (geminiStatus === 'not_configured' && meta?.last_error_category === 'invalid_credential');
+      credentialStatus = hasInvalidCredential ? 'invalid' : 'verified';
     }
 
     // Derive service status from provider status.
@@ -145,10 +153,6 @@ export class AIService extends EventEmitter {
     } else if (status === 'error' || status === 'invalid_credential') {
       serviceStatus = 'unknown';
     }
-
-    const meta = this.db
-      .prepare('SELECT last_tested_at, last_error_category FROM ai_provider_metadata WHERE provider_id = ?')
-      .get('gemini') as { last_tested_at?: number; last_error_category?: string } | undefined;
 
     return {
       provider: providerSetting,
@@ -182,7 +186,7 @@ export class AIService extends EventEmitter {
         )
         .run(
           result.success ? 1 : 0,
-          this.settingsStore.get('ai.model'),
+          GEMINI_DEFAULT_MODEL,
           now,
           result.error ? result.code : null,
           now
@@ -196,11 +200,26 @@ export class AIService extends EventEmitter {
 
   public async saveCredential(apiKey: string): Promise<boolean> {
     await this.credentialStore.saveApiKey(apiKey);
-    this.settingsStore.set('ai.provider', 'gemini');
 
-    // Test connection after saving
-    await this.testConnection(apiKey);
-    return true;
+    // Test connection after saving — do not activate Gemini unless verification succeeds.
+    const result = await this.testConnection(apiKey);
+    if (result.success) {
+      this.settingsStore.set('ai.provider', 'gemini');
+    } else if (this.settingsStore.get('ai.provider') === 'gemini') {
+      this.settingsStore.set('ai.provider', 'disabled');
+    }
+
+    try {
+      const updatedStatus = await this.getStatus();
+      const dashWin = this.windowManager.getDashboardWindow();
+      if (dashWin && !dashWin.isDestroyed()) {
+        dashWin.webContents.send('roa:ai:statusChanged', updatedStatus);
+      }
+    } catch {
+      // Non-critical — status push failure must not mask save result
+    }
+
+    return result.success;
   }
 
   public async removeCredential(): Promise<boolean> {
@@ -308,7 +327,8 @@ export class AIService extends EventEmitter {
         }
       });
     } catch (err: any) {
-      console.error('[AIService] Chat generation failed:', err);
+      const sanitizedMsg = sanitizeError(err instanceof Error ? err.message : String(err));
+      console.error('[AIService] Chat generation failed:', sanitizedMsg);
       // Pet reaction to failure
       if (petWin && !petWin.isDestroyed()) {
         petWin.webContents.send('roa:pet:timerEvent', {

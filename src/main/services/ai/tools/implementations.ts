@@ -10,7 +10,158 @@ import {
   GetBatteryStatusToolSchema,
   GetTodaySummaryToolSchema,
 } from '@shared/types/ai';
+import {
+  ScheduleData,
+  ScheduleType,
+  parseScheduleData,
+} from '@shared/types/reminders';
 import { ToolRegistry } from './registry';
+
+const WEEKDAY_MAP: Record<string, number> = {
+  sun: 0,
+  sunday: 0,
+  mon: 1,
+  monday: 1,
+  tue: 2,
+  tues: 2,
+  tuesday: 2,
+  wed: 3,
+  wednesday: 3,
+  thu: 4,
+  thur: 4,
+  thurs: 4,
+  thursday: 4,
+  fri: 5,
+  friday: 5,
+  sat: 6,
+  saturday: 6,
+};
+
+function normalizeTimeString(rawTime: string): string | null {
+  const trimmed = rawTime.trim();
+  const match12h = /^(\d{1,2}):([0-5]\d)\s*(am|pm)$/i.exec(trimmed);
+  if (match12h) {
+    let hours = Number(match12h[1]);
+    const minutes = match12h[2];
+    const meridiem = match12h[3].toLowerCase();
+    if (hours < 1 || hours > 12) return null;
+    if (meridiem === 'pm' && hours !== 12) hours += 12;
+    if (meridiem === 'am' && hours === 12) hours = 0;
+    return `${String(hours).padStart(2, '0')}:${minutes}`;
+  }
+
+  const match24h = /^(\d{1,2}):([0-5]\d)$/.exec(trimmed);
+  if (match24h) {
+    const hours = Number(match24h[1]);
+    if (hours < 0 || hours > 23) return null;
+    return `${String(hours).padStart(2, '0')}:${match24h[2]}`;
+  }
+
+  return null;
+}
+
+/**
+ * Converts AI tool string schedule inputs into the structured ScheduleData objects
+ * required by ReminderEngine and validates them against parseScheduleData().
+ */
+export function normalizeReminderScheduleData(
+  scheduleType: ScheduleType,
+  rawScheduleData: string
+): ScheduleData {
+  const trimmed = rawScheduleData.trim();
+  if (!trimmed) {
+    throw new Error(`Invalid ${scheduleType} schedule_data: value cannot be empty.`);
+  }
+
+  if (trimmed.startsWith('{')) {
+    let parsedJson: unknown;
+    try {
+      parsedJson = JSON.parse(trimmed);
+    } catch {
+      throw new Error(`Invalid ${scheduleType} schedule_data: malformed JSON schedule object.`);
+    }
+    try {
+      return parseScheduleData(scheduleType, parsedJson);
+    } catch {
+      throw new Error(`Invalid ${scheduleType} schedule_data object format.`);
+    }
+  }
+
+  switch (scheduleType) {
+    case 'one_time': {
+      let targetTimestamp: number;
+      if (/^\d+$/.test(trimmed)) {
+        targetTimestamp = Number(trimmed);
+      } else {
+        targetTimestamp = Date.parse(trimmed);
+      }
+      if (!Number.isFinite(targetTimestamp) || targetTimestamp <= 0) {
+        throw new Error(
+          `Invalid one_time schedule_data "${trimmed}". Expected an ISO 8601 date-time string or milliseconds timestamp.`
+        );
+      }
+      return parseScheduleData('one_time', {
+        targetTimestamp: Math.trunc(targetTimestamp),
+      });
+    }
+
+    case 'interval': {
+      const match = /^(\d+(?:\.\d+)?)\s*(m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)?$/i.exec(
+        trimmed
+      );
+      if (!match) {
+        throw new Error(
+          `Invalid interval schedule_data "${trimmed}". Expected a duration like "30m", "2h", or "1d".`
+        );
+      }
+      const amount = Number(match[1]);
+      const unit = (match[2] || 'm').toLowerCase();
+      let multiplier = 1;
+      if (unit.startsWith('h')) {
+        multiplier = 60;
+      } else if (unit.startsWith('d')) {
+        multiplier = 1440;
+      }
+      const totalMinutes = amount * multiplier;
+      if (!Number.isFinite(totalMinutes) || !Number.isInteger(totalMinutes) || totalMinutes < 1 || totalMinutes > 10080) {
+        throw new Error(
+          `Invalid interval schedule_data "${trimmed}". Interval must resolve to a whole number of minutes between 1 and 10080.`
+        );
+      }
+      return parseScheduleData('interval', { intervalMinutes: totalMinutes });
+    }
+
+    case 'daily': {
+      const time = normalizeTimeString(trimmed);
+      if (!time) {
+        throw new Error(
+          `Invalid daily schedule_data "${trimmed}". Expected 24-hour "HH:MM" format (e.g. "09:00" or "14:30").`
+        );
+      }
+      return parseScheduleData('daily', { time });
+    }
+
+    case 'weekly': {
+      const parts = /^([a-zA-Z]+)\s+(.+)$/.exec(trimmed);
+      if (!parts) {
+        throw new Error(
+          `Invalid weekly schedule_data "${trimmed}". Expected "<Day> HH:MM" (e.g. "Monday 10:00").`
+        );
+      }
+      const dayOfWeek = WEEKDAY_MAP[parts[1].toLowerCase()];
+      const time = normalizeTimeString(parts[2]);
+      if (dayOfWeek === undefined || !time) {
+        throw new Error(
+          `Invalid weekly schedule_data "${trimmed}". Expected "<Day> HH:MM" (e.g. "Monday 10:00").`
+        );
+      }
+      return parseScheduleData('weekly', { dayOfWeek, time });
+    }
+
+    default:
+      throw new Error(`Unsupported schedule_type "${String(scheduleType)}".`);
+  }
+}
 
 export function registerDefaultTools(registry: ToolRegistry): void {
   // 1. create_reminder
@@ -37,10 +188,12 @@ export function registerDefaultTools(registry: ToolRegistry): void {
       required: ['title', 'schedule_type', 'schedule_data'],
     },
     execute: async (args, context) => {
+      const scheduleType = args.schedule_type || 'one_time';
+      const normalizedSchedule = normalizeReminderScheduleData(scheduleType, args.schedule_data);
       const created = context.reminderEngine.create({
         title: args.title,
-        schedule_type: args.schedule_type || 'one_time',
-        schedule_data: args.schedule_data,
+        schedule_type: scheduleType,
+        schedule_data: normalizedSchedule,
         description: args.description,
         enabled: true,
         timezone: 'local',
@@ -184,7 +337,8 @@ export function registerDefaultTools(registry: ToolRegistry): void {
         };
       }
 
-      const durationMs = (args.duration_minutes || 25) * 60 * 1000;
+      const durationMinutes = args.duration_minutes ?? 25;
+      const durationMs = durationMinutes * 60 * 1000;
       const timer = context.timerEngine.createTimer({
         label: args.label || 'Timer',
         duration_ms: durationMs,
@@ -196,9 +350,9 @@ export function registerDefaultTools(registry: ToolRegistry): void {
         mode: 'countdown',
         id: started.id,
         label: started.label,
-        duration_minutes: args.duration_minutes,
+        duration_minutes: durationMinutes,
         ends_at: started.ends_at ? new Date(started.ends_at).toLocaleTimeString() : null,
-        message: `Timer "${started.label}" started for ${args.duration_minutes} minutes.`,
+        message: `Timer "${started.label}" started for ${durationMinutes} minutes.`,
       };
     },
   });
@@ -217,10 +371,40 @@ export function registerDefaultTools(registry: ToolRegistry): void {
       required: ['action'],
     },
     execute: async (args, context) => {
+      if (args.id) {
+        const target = context.timerEngine.getTimer?.(args.id);
+        if (!target) {
+          return { success: false, message: `Timer "${args.id}" was not found.` };
+        }
+        if (target.type === 'pomodoro') {
+          if (args.action === 'pause') {
+            if (target.state !== 'running') {
+              return { success: false, message: `Pomodoro session "${target.label}" is not running.` };
+            }
+            context.timerEngine.pausePomodoro();
+            return { success: true, message: 'Pomodoro session paused.' };
+          }
+          context.timerEngine.resetPomodoro();
+          return { success: true, message: 'Pomodoro session cancelled.' };
+        }
+        if (args.action === 'pause') {
+          if (target.state !== 'running') {
+            return { success: false, message: `Timer "${target.label}" is not running.` };
+          }
+          const paused = context.timerEngine.pauseTimer(target.id);
+          return { success: true, message: `Timer "${paused.label}" paused.` };
+        }
+        if (target.state === 'completed' || target.state === 'cancelled') {
+          return { success: false, message: `Timer "${target.label}" is already ${target.state}.` };
+        }
+        context.timerEngine.cancelTimer(target.id);
+        return { success: true, message: `Timer "${target.label}" cancelled.` };
+      }
+
       const active = context.timerEngine.getActiveTimer();
       const pomodoro = context.timerEngine.getPomodoroState();
 
-      if (pomodoro.activeTimer && pomodoro.activeTimer.state === 'running') {
+      if (pomodoro.activeTimer && (pomodoro.activeTimer.state === 'running' || (args.action === 'cancel' && pomodoro.activeTimer.state === 'paused'))) {
         if (args.action === 'pause') {
           context.timerEngine.pausePomodoro();
           return { success: true, message: 'Pomodoro session paused.' };
@@ -232,6 +416,9 @@ export function registerDefaultTools(registry: ToolRegistry): void {
 
       if (active) {
         if (args.action === 'pause') {
+          if (active.state !== 'running') {
+            return { success: false, message: `Timer "${active.label}" is not running.` };
+          }
           const paused = context.timerEngine.pauseTimer(active.id);
           return { success: true, message: `Timer "${paused.label}" paused.` };
         } else {

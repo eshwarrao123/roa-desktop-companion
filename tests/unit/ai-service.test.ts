@@ -1,10 +1,21 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type Database from 'better-sqlite3';
 import { AIService } from '../../src/main/services/ai/ai-service';
 import { SettingsStore } from '../../src/main/services/settings-store';
 import { CharacterRegistry } from '../../src/main/services/character-registry';
 import { CredentialStore } from '../../src/main/services/ai/credential-store';
 import { WindowManager } from '../../src/main/window-manager';
+import { GEMINI_DEFAULT_MODEL } from '../../src/main/services/ai/providers/gemini-provider';
+
+const mockInteractionsCreate = vi.fn();
+
+vi.mock('@google/genai', () => ({
+  GoogleGenAI: class MockGoogleGenAI {
+    public interactions = {
+      create: mockInteractionsCreate,
+    };
+  },
+}));
 
 describe('AIService', () => {
   let settingsDb: Map<string, any>;
@@ -16,14 +27,13 @@ describe('AIService', () => {
   let characterRegistry: CharacterRegistry;
   let credentialStore: CredentialStore;
   let windowManager: WindowManager;
+  let dashboardSendSpy: ReturnType<typeof vi.fn>;
+  let petSendSpy: ReturnType<typeof vi.fn>;
   let aiService: AIService;
+  let consoleErrorSpy: ReturnType<typeof vi.spyOn>;
 
-  beforeEach(() => {
-    settingsDb = new Map();
-    messagesDb = [];
-    metadataDb = new Map();
-
-    mockDb = {
+  function buildMockDb(): Database.Database {
+    return {
       prepare: (sql: string) => {
         if (sql.includes('SELECT key, value_json FROM settings')) {
           return { all: () => Array.from(settingsDb.values()) };
@@ -105,6 +115,18 @@ describe('AIService', () => {
             },
           };
         }
+        if (sql.includes('UPDATE ai_provider_metadata')) {
+          return {
+            run: () => {
+              const existing = metadataDb.get('gemini');
+              if (existing) {
+                existing.is_configured = 0;
+                existing.last_error_category = null;
+              }
+              return { changes: 1 };
+            },
+          };
+        }
         return {
           run: () => ({ changes: 1 }),
           get: () => undefined,
@@ -112,23 +134,40 @@ describe('AIService', () => {
         };
       },
     } as unknown as Database.Database;
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    settingsDb = new Map();
+    messagesDb = [];
+    metadataDb = new Map();
+    mockDb = buildMockDb();
 
     settingsStore = new SettingsStore(mockDb);
     characterRegistry = {
-      getActive: () => ({ name: 'ROA Cat', personality: { traits: ['playful'] } }),
+      getActive: () => ({ name: 'ROA Cat', personality: { playful: 0.9 } }),
     } as unknown as CharacterRegistry;
 
+    let savedKey: string | null = null;
     credentialStore = {
-      hasApiKey: vi.fn().mockResolvedValue(false),
-      getApiKey: vi.fn().mockResolvedValue(null),
-      getMaskedKey: vi.fn().mockResolvedValue(null),
-      saveApiKey: vi.fn().mockResolvedValue(undefined),
-      removeApiKey: vi.fn().mockResolvedValue(undefined),
+      hasApiKey: vi.fn(async () => Boolean(savedKey)),
+      getApiKey: vi.fn(async () => savedKey),
+      getMaskedKey: vi.fn(async () => (savedKey ? `••••••••••••${savedKey.slice(-4)}` : null)),
+      saveApiKey: vi.fn(async (key: string) => {
+        savedKey = key.trim();
+      }),
+      removeApiKey: vi.fn(async () => {
+        savedKey = null;
+      }),
     } as unknown as CredentialStore;
 
+    dashboardSendSpy = vi.fn();
+    petSendSpy = vi.fn();
     windowManager = {
-      getPetWindow: () => null,
-      getDashboardWindow: () => null,
+      getPetWindow: () => ({ isDestroyed: () => false, webContents: { send: petSendSpy } }),
+      getDashboardWindow: () => ({ isDestroyed: () => false, webContents: { send: dashboardSendSpy } }),
     } as unknown as WindowManager;
 
     aiService = new AIService(
@@ -143,10 +182,16 @@ describe('AIService', () => {
     );
   });
 
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it('reports disabled status when AI is not configured', async () => {
     const status = await aiService.getStatus();
     expect(status.provider).toBe('disabled');
     expect(status.isConfigured).toBe(false);
+    expect(status.credentialStatus).toBe('not_configured');
+    expect(status.serviceStatus).toBe('unknown');
     expect(status.status).toBe('not_configured');
   });
 
@@ -155,67 +200,177 @@ describe('AIService', () => {
     expect(res.message.role).toBe('assistant');
     expect(res.message.content).toContain('Reminders tab');
     expect(res.message.content).toContain('disabled');
+    expect(mockInteractionsCreate).not.toHaveBeenCalled();
   });
 
-  it('persists and retrieves messages across chat turns', async () => {
+  it('enforces gemini-4-hydrogen over stale persisted ai.model without touching other user settings', async () => {
+    settingsDb.set('ai.model', {
+      key: 'ai.model',
+      value_json: JSON.stringify('gemini-3.8-flash'),
+      updated_at: 1000,
+    });
+    settingsDb.set('pet.currentMood', {
+      key: 'pet.currentMood',
+      value_json: JSON.stringify('happy'),
+      updated_at: 1000,
+    });
+
+    const staleSettingsStore = new SettingsStore(mockDb);
+    const service = new AIService(
+      staleSettingsStore,
+      characterRegistry,
+      {} as any,
+      {} as any,
+      {} as any,
+      windowManager,
+      credentialStore,
+      mockDb
+    );
+
+    expect(staleSettingsStore.get('ai.model')).toBe(GEMINI_DEFAULT_MODEL);
+    expect(staleSettingsStore.get('pet.currentMood')).toBe('happy');
+
+    mockInteractionsCreate.mockResolvedValueOnce({
+      id: 'int-hydrogen',
+      status: 'completed',
+      output_text: 'OK',
+    });
+
+    await service.testConnection('AIzaSyHydrogenTestKey123456789012345678');
+    expect(mockInteractionsCreate).toHaveBeenCalledWith(
+      expect.objectContaining({ model: 'gemini-4-hydrogen' }),
+      expect.any(Object)
+    );
+    expect(metadataDb.get('gemini')?.model).toBe('gemini-4-hydrogen');
+  });
+
+  it('activates Gemini and returns true only when saveCredential succeeds verification', async () => {
+    mockInteractionsCreate.mockResolvedValueOnce({
+      id: 'int-ok',
+      status: 'completed',
+      output_text: 'OK',
+    });
+
+    const verified = await aiService.saveCredential('AIzaSyValidKey12345678901234567890123');
+    expect(verified).toBe(true);
+    expect(settingsStore.get('ai.provider')).toBe('gemini');
+
+    const status = await aiService.getStatus();
+    expect(status.provider).toBe('gemini');
+    expect(status.isConfigured).toBe(true);
+    expect(status.credentialStatus).toBe('verified');
+    expect(status.serviceStatus).toBe('available');
+    expect(status.maskedKey).toBe('••••••••••••0123');
+  });
+
+  it('saves credential without deleting it or silently activating Gemini when verification fails', async () => {
+    mockInteractionsCreate.mockRejectedValueOnce(
+      Object.assign(new Error('401 API_KEY_INVALID'), { status: 401 })
+    );
+
+    const verified = await aiService.saveCredential('AIzaSyInvalidKey123456789012345678901');
+    expect(verified).toBe(false);
+    // Provider must remain disabled (not silently activated)
+    expect(settingsStore.get('ai.provider')).toBe('disabled');
+    // Key remains saved (not deleted)
+    expect(credentialStore.removeApiKey).not.toHaveBeenCalled();
+    expect(await credentialStore.hasApiKey()).toBe(true);
+
+    const status = await aiService.getStatus();
+    expect(status.provider).toBe('disabled');
+    expect(status.isConfigured).toBe(true);
+    expect(status.credentialStatus).toBe('invalid');
+    expect(status.lastErrorCategory).toBe('invalid_credential');
+    expect(dashboardSendSpy).toHaveBeenCalledWith(
+      'roa:ai:statusChanged',
+      expect.objectContaining({
+        provider: 'disabled',
+        credentialStatus: 'invalid',
+      })
+    );
+  });
+
+  it('deactivates previously active Gemini if replacing key fails verification, without deleting stored key', async () => {
+    settingsStore.set('ai.provider', 'gemini');
+    mockInteractionsCreate.mockRejectedValueOnce(
+      Object.assign(new Error('503 Service Unavailable'), { status: 503 })
+    );
+
+    const verified = await aiService.saveCredential('AIzaSyUnverifiedKey123456789012345678');
+    expect(verified).toBe(false);
+    expect(settingsStore.get('ai.provider')).toBe('disabled');
+    expect(await credentialStore.hasApiKey()).toBe(true);
+    expect((await aiService.getStatus()).lastErrorCategory).toBe('temporarily_unavailable');
+  });
+
+  it('preserves saved credential when standalone testConnection fails', async () => {
+    await credentialStore.saveApiKey('AIzaSyExistingKey12345678901234567890');
+    settingsStore.set('ai.provider', 'gemini');
+    mockInteractionsCreate.mockRejectedValueOnce(
+      Object.assign(new Error('fetch failed'), { code: 'ENOTFOUND' })
+    );
+
+    const res = await aiService.testConnection();
+    expect(res.success).toBe(false);
+    expect(res.code).toBe('offline');
+    expect(credentialStore.removeApiKey).not.toHaveBeenCalled();
+    expect(await credentialStore.hasApiKey()).toBe(true);
+  });
+
+  it('reports unknown service status when key exists but provider not tested', async () => {
+    await credentialStore.saveApiKey('AIzaSyUntestedKey12345678901234567890');
+    settingsStore.set('ai.provider', 'gemini');
+
+    const status = await aiService.getStatus();
+    expect(status.isConfigured).toBe(true);
+    expect(status.credentialStatus).toBe('verified');
+    expect(status.serviceStatus).toBe('unknown');
+  });
+
+  it('persists and retrieves messages across chat turns and clears history on request', async () => {
     await aiService.chat('Hello companion!');
     const messages = await aiService.getMessages();
-    expect(messages.length).toBe(2); // 1 user + 1 assistant
+    expect(messages.length).toBe(2);
     expect(messages[0].role).toBe('user');
     expect(messages[0].content).toBe('Hello companion!');
     expect(messages[1].role).toBe('assistant');
-  });
-
-  it('clears conversation history when requested', async () => {
-    await aiService.chat('First message');
-    expect((await aiService.getMessages()).length).toBe(2);
 
     await aiService.clearConversation();
     expect((await aiService.getMessages()).length).toBe(0);
   });
 
-  it('reports unknown service status when key exists but provider not tested', async () => {
-    (credentialStore.hasApiKey as any).mockResolvedValue(true);
-    (credentialStore.getMaskedKey as any).mockResolvedValue('AIza****');
+  it('persists tool calls and tool results in conversation history for Gemini chats', async () => {
+    await credentialStore.saveApiKey('AIzaSyToolTestKey12345678901234567890');
     settingsStore.set('ai.provider', 'gemini');
 
-    const status = await aiService.getStatus();
-    expect(status.isConfigured).toBe(true);
-    expect(status.credentialStatus).toBe('verified');
-    // Service status should be unknown, not 'available', until actually tested
-    expect(status.serviceStatus).toBe('unknown');
-  });
+    mockInteractionsCreate
+      .mockResolvedValueOnce({
+        id: 'int-tool-1',
+        status: 'requires_action',
+        steps: [
+          {
+            type: 'function_call',
+            id: 'call-time-1',
+            name: 'get_current_time',
+            arguments: {},
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        id: 'int-tool-2',
+        status: 'completed',
+        output_text: 'It is currently afternoon.',
+      });
 
-  it('distinguishes credential status from service status', async () => {
-    (credentialStore.hasApiKey as any).mockResolvedValue(true);
-    (credentialStore.getMaskedKey as any).mockResolvedValue('AIza****');
-    settingsStore.set('ai.provider', 'gemini');
+    const response = await aiService.chat('What time is it?');
+    expect(response.message.content).toBe('It is currently afternoon.');
+    expect(response.message.toolCalls).toHaveLength(1);
+    expect(response.message.toolResults).toHaveLength(1);
 
-    // The metadata table stores last_error_category but that doesn't directly
-    // set the provider status. The provider's getStatus() method would need
-    // to report temporarily_unavailable, which requires the provider to have
-    // actually made a request and set its lastStatus field.
-    // This test verifies that credential status remains 'verified' even when
-    // the provider has not been tested yet (status = 'not_configured').
-    
-    const status = await aiService.getStatus();
-    // Credential should be verified when key exists
-    expect(status.isConfigured).toBe(true);
-    expect(status.credentialStatus).toBe('verified');
-    // Service status should be unknown until provider is actually tested
-    expect(status.serviceStatus).toBe('unknown');
-  });
-
-  it('persists tool calls and results in conversation history', async () => {
-    // This test would require mocking the provider to return tool calls
-    // Structure shows what should be tested
-    await aiService.chat('Remind me to stretch in 30 minutes');
-    const messages = await aiService.getMessages();
-    
-    const assistantMessage = messages.find(m => m.role === 'assistant');
-    // If provider executed tools, they should be persisted
-    // expect(assistantMessage?.toolCalls).toBeDefined();
-    // expect(assistantMessage?.toolResults).toBeDefined();
+    const stored = await aiService.getMessages();
+    expect(stored).toHaveLength(2);
+    expect(stored[1].toolCalls?.[0].name).toBe('get_current_time');
+    expect(stored[1].toolResults?.[0].callId).toBe('call-time-1');
   });
 
   it('throws error on empty message', async () => {
@@ -223,8 +378,34 @@ describe('AIService', () => {
     await expect(aiService.chat('   ')).rejects.toThrow('Message cannot be empty');
   });
 
-  it('pushes status update to dashboard after chat error', async () => {
-    // This test would verify that status is pushed after failures
-    // Requires mocking windowManager.getDashboardWindow()
+  it('pushes sanitized status update to dashboard on chat error without corrupting conversation state', async () => {
+    const secretKey = 'AIzaSySecretChatKey12345678901234567890';
+    await credentialStore.saveApiKey(secretKey);
+    settingsStore.set('ai.provider', 'gemini');
+
+    mockInteractionsCreate.mockRejectedValueOnce(
+      Object.assign(new Error(`503 Service Unavailable (${secretKey})`), { status: 503 })
+    );
+
+    await expect(aiService.chat('Hello Gemini')).rejects.toThrow('temporarily unavailable');
+
+    expect(dashboardSendSpy).toHaveBeenCalledWith(
+      'roa:ai:statusChanged',
+      expect.objectContaining({
+        provider: 'gemini',
+        serviceStatus: 'temporarily_unavailable',
+        credentialStatus: 'verified',
+      })
+    );
+
+    // Only the user message should be persisted; no corrupt assistant/tool row
+    const stored = await aiService.getMessages();
+    expect(stored).toHaveLength(1);
+    expect(stored[0].role).toBe('user');
+    expect(stored[0].content).toBe('Hello Gemini');
+
+    // Logged error must not expose the API key
+    const logged = consoleErrorSpy.mock.calls.flat().join(' ');
+    expect(logged).not.toContain(secretKey);
   });
 });

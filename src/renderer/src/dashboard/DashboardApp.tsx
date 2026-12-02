@@ -244,7 +244,7 @@ export const DashboardApp: React.FC = () => {
     setAiTesting(true);
     setAiFeedback(null);
     try {
-      await window.roa.ai.saveCredential(key);
+      const verified = await window.roa.ai.saveCredential(key);
       const info = await window.roa.ai.getStatus();
       if (info) {
         setAiProvider(info.provider);
@@ -253,7 +253,21 @@ export const DashboardApp: React.FC = () => {
         setAiCredentialStatus(info.credentialStatus ?? 'not_configured');
         setAiServiceStatus(info.serviceStatus ?? 'unknown');
       }
-      setAiFeedback('Credential saved and verified!');
+      if (verified && info?.serviceStatus === 'available') {
+        setAiFeedback('Credential saved and verified!');
+      } else if (info?.credentialStatus === 'invalid' || info?.lastErrorCategory === 'invalid_credential') {
+        setAiFeedback('API key stored, but verification failed: Invalid API key. Gemini remains disabled until verified.');
+      } else if (info?.lastErrorCategory === 'daily_quota_exceeded') {
+        setAiFeedback("API key stored, but verification could not complete: Gemini's free daily limit has been reached.");
+      } else if (info?.lastErrorCategory === 'rate_limited') {
+        setAiFeedback('API key stored, but verification hit a rate limit. Please test connection again shortly.');
+      } else if (info?.lastErrorCategory === 'temporarily_unavailable') {
+        setAiFeedback('API key stored, but Gemini is temporarily unavailable. Please test connection again in a moment.');
+      } else if (info?.lastErrorCategory === 'offline') {
+        setAiFeedback('API key stored, but ROA could not reach Gemini. Check your internet connection and test again.');
+      } else {
+        setAiFeedback('API key stored, but verification failed. Gemini remains disabled until verified.');
+      }
     } catch (err: any) {
       setAiFeedback(`Save failed: ${err?.message || err}`);
     } finally {

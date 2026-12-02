@@ -48,5 +48,7 @@ describe('IPC Schemas & Zod Validation', () => {
     expect(defaults['pet.currentMood']).toBe('idle');
     expect(defaults['pet.alwaysOnTop']).toBe(true);
     expect(defaults['pet.activeCharacterId']).toBe('roa-cat');
+    expect(defaults['ai.provider']).toBe('disabled');
+    expect(defaults['ai.model']).toBe('gemini-4-hydrogen');
   });
 });
