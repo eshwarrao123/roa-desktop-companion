@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { SectionLabel } from '../ui/SectionLabel';
-import { AIProviderStatus } from '@shared/types/ai';
+import { AIProviderId, AIProviderStatus } from '@shared/types/ai';
 
 interface QuickActionsProps {
   onNavigateToFocus: () => void;
@@ -14,7 +14,7 @@ export const QuickActions: React.FC<QuickActionsProps> = ({
   onNavigateToAI,
 }) => {
   const [aiStatus, setAiStatus] = useState<AIProviderStatus>('not_configured');
-  const [aiProvider, setAiProvider] = useState<'disabled' | 'gemini'>('disabled');
+  const [aiProvider, setAiProvider] = useState<AIProviderId>('disabled');
 
   useEffect(() => {
     if (window.roa?.ai?.getStatus) {

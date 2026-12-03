@@ -6,7 +6,7 @@ import { AITabContent } from './components/ai/AITabContent';
 import { HomeTabContent } from './components/home';
 import { RemindersTabContent } from './components/reminders';
 import { SettingsTabContent } from './components/settings';
-import { AIProviderStatus } from '@shared/types/ai';
+import { AIProviderId, AIProviderStatus } from '@shared/types/ai';
 import { DashboardShell } from './layout/DashboardShell';
 import { TimerToast } from './components/ui/TimerToast';
 import { ReminderToast } from './components/ui/ReminderToast';
@@ -30,7 +30,7 @@ export const DashboardApp: React.FC = () => {
 
   // AI Settings state
   const isElectron = typeof window !== 'undefined' && Boolean(window.roa);
-  const [aiProvider, setAiProvider] = useState<'disabled' | 'gemini'>('disabled');
+  const [aiProvider, setAiProvider] = useState<AIProviderId>('disabled');
   const [aiMaskedKey, setAiMaskedKey] = useState('');
   const [aiInputKey, setAiInputKey] = useState('');
   const [aiStatus, setAiStatus] = useState<AIProviderStatus>('not_configured');

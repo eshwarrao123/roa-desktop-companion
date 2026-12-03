@@ -50,5 +50,13 @@ describe('IPC Schemas & Zod Validation', () => {
     expect(defaults['pet.activeCharacterId']).toBe('roa-cat');
     expect(defaults['ai.provider']).toBe('disabled');
     expect(defaults['ai.model']).toBe('gemini-4-hydrogen');
+    expect(defaults['ai.ollamaModel']).toBe('');
+
+    const ollamaSettings = AppSettingsSchema.parse({
+      'ai.provider': 'ollama',
+      'ai.ollamaModel': 'qwen3:8b',
+    });
+    expect(ollamaSettings['ai.provider']).toBe('ollama');
+    expect(ollamaSettings['ai.ollamaModel']).toBe('qwen3:8b');
   });
 });

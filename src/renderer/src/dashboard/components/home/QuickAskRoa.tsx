@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { MessageCircle, Sparkles, AlertCircle } from 'lucide-react';
-import { AIProviderStatus } from '@shared/types/ai';
+import { AIProviderId, AIProviderStatus } from '@shared/types/ai';
 
 interface QuickAskRoaProps {
   onNavigateToAI: () => void;
@@ -8,7 +8,7 @@ interface QuickAskRoaProps {
 
 export const QuickAskRoa: React.FC<QuickAskRoaProps> = ({ onNavigateToAI }) => {
   const [aiStatus, setAiStatus] = useState<AIProviderStatus>('not_configured');
-  const [aiProvider, setAiProvider] = useState<'disabled' | 'gemini'>('disabled');
+  const [aiProvider, setAiProvider] = useState<AIProviderId>('disabled');
 
   useEffect(() => {
     if (window.roa?.ai?.getStatus) {

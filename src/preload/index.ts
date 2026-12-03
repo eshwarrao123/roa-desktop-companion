@@ -155,6 +155,12 @@ const roaApi: ElectronRoaAPI = {
     saveCredential: (apiKey: string) =>
       ipcRenderer.invoke('roa:ai:saveCredential', apiKey),
     removeCredential: () => ipcRenderer.invoke('roa:ai:removeCredential'),
+    setProvider: (provider: 'disabled' | 'gemini' | 'ollama') =>
+      ipcRenderer.invoke('roa:ai:setProvider', provider),
+    listOllamaModels: () => ipcRenderer.invoke('roa:ai:listOllamaModels'),
+    inspectOllama: (model?: string) => ipcRenderer.invoke('roa:ai:inspectOllama', model),
+    selectOllamaModel: (model: string) =>
+      ipcRenderer.invoke('roa:ai:selectOllamaModel', model),
     chat: (message: string) => ipcRenderer.invoke('roa:ai:chat', message),
     getMessages: () => ipcRenderer.invoke('roa:ai:getMessages'),
     clearConversation: () => ipcRenderer.invoke('roa:ai:clearConversation'),

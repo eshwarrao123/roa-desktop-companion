@@ -1,6 +1,35 @@
 import { z } from 'zod';
 
-export type AIProviderId = 'gemini' | 'disabled';
+export type AIProviderId = 'gemini' | 'ollama' | 'disabled';
+
+export type OllamaCapabilityState = 'supported' | 'unsupported' | 'unknown';
+
+export interface OllamaModelInfo {
+  name: string;
+  model: string;
+  size?: number;
+  modifiedAt?: string;
+  digest?: string;
+  family?: string;
+  families?: string[];
+  parameterSize?: string;
+  quantizationLevel?: string;
+  toolSupport: OllamaCapabilityState;
+  chatCapable?: boolean | 'unknown';
+  isEmbeddingOnly?: boolean;
+}
+
+export interface OllamaInspectionResult {
+  reachable: boolean;
+  version?: string;
+  models: OllamaModelInfo[];
+  selectedModel: string;
+  selectedModelInstalled: boolean;
+  selectedModelToolSupport: OllamaCapabilityState;
+  selectedModelChatCapable: boolean | 'unknown';
+  error?: string;
+  errorCode?: AIProviderStatus;
+}
 
 /**
  * Internal provider status — kept for backward compatibility with the
@@ -38,6 +67,11 @@ export interface AIStatusInfo {
   /** Current service reachability. */
   serviceStatus: AIServiceStatus;
   maskedKey?: string;
+  activeModel?: string;
+  ollamaModel?: string;
+  ollamaCapability?: OllamaCapabilityState;
+  ollamaServerReachable?: boolean;
+  ollamaModelCount?: number;
   lastTestedAt?: number;
   lastErrorCategory?: string;
 }

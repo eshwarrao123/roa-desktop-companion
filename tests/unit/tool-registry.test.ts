@@ -390,4 +390,18 @@ describe('ToolRegistry & Implementations', () => {
     expect(summaryRes.success).toBe(true);
     expect((summaryRes.result as any).pet.character).toBe('Poyo');
   });
+
+  it('converts registered tools into Ollama function-tool format', () => {
+    const ollamaTools = registry.getOllamaToolDeclarations();
+    expect(ollamaTools).toHaveLength(10);
+    const createReminderTool = ollamaTools.find((t) => t.function.name === 'create_reminder');
+    expect(createReminderTool).toBeDefined();
+    expect(createReminderTool?.type).toBe('function');
+    expect(createReminderTool?.function.parameters.type).toBe('object');
+    expect(createReminderTool?.function.parameters.required).toEqual([
+      'title',
+      'schedule_type',
+      'schedule_data',
+    ]);
+  });
 });

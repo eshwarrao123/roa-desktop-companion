@@ -398,6 +398,25 @@ export function registerIpcHandlers(
     return ai.removeCredential();
   });
 
+  ipcMain.handle('roa:ai:setProvider', async (_event, rawProvider: unknown) => {
+    const provider = z.enum(['disabled', 'gemini', 'ollama']).parse(rawProvider);
+    return ai.setProvider(provider);
+  });
+
+  ipcMain.handle('roa:ai:listOllamaModels', async () => {
+    return ai.listOllamaModels();
+  });
+
+  ipcMain.handle('roa:ai:inspectOllama', async (_event, rawModel: unknown) => {
+    const model = z.string().optional().parse(rawModel);
+    return ai.inspectOllama(model);
+  });
+
+  ipcMain.handle('roa:ai:selectOllamaModel', async (_event, rawModel: unknown) => {
+    const model = z.string().min(1, 'Model name is required').parse(rawModel);
+    return ai.selectOllamaModel(model);
+  });
+
   ipcMain.handle('roa:ai:chat', async (_event, rawMessage: unknown) => {
     const message = z.string().min(1, 'Message is required').parse(rawMessage);
     return ai.chat(message);

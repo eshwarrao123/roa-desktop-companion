@@ -65,6 +65,28 @@ export class ToolRegistry {
     }));
   }
 
+  public getOllamaToolDeclarations(): Array<{
+    type: 'function';
+    function: {
+      name: string;
+      description: string;
+      parameters: {
+        type: 'object';
+        properties: Record<string, unknown>;
+        required?: string[];
+      };
+    };
+  }> {
+    return this.getAll().map((tool) => ({
+      type: 'function',
+      function: {
+        name: tool.name,
+        description: tool.description,
+        parameters: tool.parameters,
+      },
+    }));
+  }
+
   public async execute(
     name: string,
     rawArgs: unknown,

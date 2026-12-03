@@ -436,6 +436,19 @@
 
 ---
 
+### 1.30 Local Ollama Runtime Integration (M20.2)
+
+**Decision**: Implement `OllamaProvider` (`src/main/services/ai/providers/ollama-provider.ts`) in the Electron main process using native `fetch` against the local loopback Ollama HTTP API (`http://localhost:11434`), sharing `ToolRegistry` and `AIService` conversation persistence without automatic cloud fallback.
+
+**Prerequisites & Behavior**:
+- **Local Server**: Requires a user-managed Ollama server running locally at `http://localhost:11434`. Remote hosts and credentialed URLs are rejected (`validateLoopbackBaseUrl`). No cloud API key is required.
+- **No Auto-Download / No Silent Substitution**: `OllamaProvider` discovers installed models via `GET /api/tags` and never pulls, installs, updates, or deletes models automatically, nor silently substitutes another model if `ai.ollamaModel` is missing.
+- **Tool-Calling Capabilities**: `POST /api/show` inspects `capabilities` (cached per model digest). Models with `tools` support receive `ToolRegistry.getOllamaToolDeclarations()` on `POST /api/chat` (`stream: false`, up to 6 sequential/parallel tool rounds). Chat models without `tools` omit tool declarations and stay usable for text chat; embedding-only models are rejected for chat. Older Ollama servers omitting `capabilities` are treated conservatively (`unknown`), with a one-time fallback to non-tool chat if `/api/chat` returns an explicit tool-unsupported error.
+- **No Automatic Gemini Fallback**: Selecting `ollama` never falls back to `GeminiProvider` (and vice versa). `ai.ollamaModel` is persisted independently of Gemini's `ai.model` (`gemini-4-hydrogen`).
+- **M20.3 UI Consumption**: M20.3 will consume `window.roa.ai.setProvider`, `listOllamaModels`, `inspectOllama`, `selectOllamaModel`, `testConnection`, and extended `AIStatusInfo` fields (`activeModel`, `ollamaModel`, `ollamaCapability`, `ollamaServerReachable`, `ollamaModelCount`).
+
+---
+
 ## 2. Contradictions Identified & Resolved
 
 | # | Contradiction | Resolution |

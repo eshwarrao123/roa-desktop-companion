@@ -2,6 +2,7 @@ import { EventEmitter } from 'events';
 import type Database from 'better-sqlite3';
 import { getDb } from '../../db';
 import {
+  AIProviderId,
   AIStatusInfo,
   AIProviderStatus,
   AICredentialStatus,
@@ -9,12 +10,15 @@ import {
   AIMessage,
   AIChatResponse,
   ToolActivity,
+  OllamaModelInfo,
+  OllamaInspectionResult,
 } from '@shared/types/ai';
 import { CredentialStore, getCredentialStore } from './credential-store';
 import { ToolRegistry } from './tools/registry';
 import { registerDefaultTools } from './tools/implementations';
 import { AIProvider } from './providers/provider.interface';
 import { GeminiProvider, GEMINI_DEFAULT_MODEL, sanitizeError } from './providers/gemini-provider';
+import { OllamaProvider } from './providers/ollama-provider';
 import { DisabledProvider } from './providers/disabled-provider';
 import { SettingsStore } from '../settings-store';
 import { CharacterRegistry } from '../character-registry';
@@ -32,7 +36,9 @@ export class AIService extends EventEmitter {
   private toolRegistry: ToolRegistry;
 
   private geminiProvider: GeminiProvider;
+  private ollamaProvider: OllamaProvider;
   private disabledProvider: DisabledProvider;
+  private providers: Map<AIProviderId, AIProvider>;
   private activeConversationId: string = 'default-conversation';
 
   constructor(
@@ -71,7 +77,17 @@ export class AIService extends EventEmitter {
       toolContext,
       GEMINI_DEFAULT_MODEL
     );
+    this.ollamaProvider = new OllamaProvider(
+      this.toolRegistry,
+      toolContext,
+      () => this.settingsStore.get('ai.ollamaModel')
+    );
     this.disabledProvider = new DisabledProvider();
+    this.providers = new Map<AIProviderId, AIProvider>([
+      ['gemini', this.geminiProvider],
+      ['ollama', this.ollamaProvider],
+      ['disabled', this.disabledProvider],
+    ]);
 
     // 3. Ensure default conversation exists
     this.ensureDefaultConversation();
@@ -101,74 +117,206 @@ export class AIService extends EventEmitter {
 
   private getActiveProvider(): AIProvider {
     const providerSetting = this.settingsStore.get('ai.provider');
-    if (providerSetting === 'gemini') {
-      return this.geminiProvider;
+    return this.providers.get(providerSetting) ?? this.disabledProvider;
+  }
+
+  private mapProviderStatusToServiceStatus(status: AIProviderStatus): AIServiceStatus {
+    switch (status) {
+      case 'connected':
+        return 'available';
+      case 'temporarily_unavailable':
+        return 'temporarily_unavailable';
+      case 'daily_quota_exceeded':
+        return 'daily_quota_exceeded';
+      case 'rate_limited':
+        return 'rate_limited';
+      case 'offline':
+        return 'offline';
+      default:
+        return 'unknown';
     }
-    return this.disabledProvider;
+  }
+
+  private pushStatusToDashboard(statusInfo: AIStatusInfo): void {
+    try {
+      const dashWin = this.windowManager.getDashboardWindow();
+      if (dashWin && !dashWin.isDestroyed()) {
+        dashWin.webContents.send('roa:ai:statusChanged', statusInfo);
+      }
+    } catch {
+      // Non-critical — status push failure must not mask caller behavior
+    }
   }
 
   public async getStatus(): Promise<AIStatusInfo> {
     const providerSetting = this.settingsStore.get('ai.provider');
-    const isConfigured = await this.credentialStore.hasApiKey();
+    const hasGeminiKey = await this.credentialStore.hasApiKey();
     const maskedKey = await this.credentialStore.getMaskedKey();
     const geminiStatus = await this.geminiProvider.getStatus();
+    const ollamaModel = this.ollamaProvider.getSelectedModel();
+
+    const geminiMeta = this.db
+      .prepare('SELECT last_tested_at, last_error_category FROM ai_provider_metadata WHERE provider_id = ?')
+      .get('gemini') as { last_tested_at?: number; last_error_category?: string } | undefined;
+
+    // Derive Gemini credential status independently of transient service errors.
+    let credentialStatus: AICredentialStatus = 'not_configured';
+    if (hasGeminiKey) {
+      const hasInvalidCredential =
+        geminiStatus === 'invalid_credential' ||
+        (geminiStatus === 'not_configured' && geminiMeta?.last_error_category === 'invalid_credential');
+      credentialStatus = hasInvalidCredential ? 'invalid' : 'verified';
+    }
+
+    if (providerSetting === 'ollama') {
+      const ollamaStatus = await this.ollamaProvider.getStatus();
+      const ollamaConfigured = await this.ollamaProvider.isConfigured();
+      const ollamaMeta = this.db
+        .prepare('SELECT last_tested_at, last_error_category FROM ai_provider_metadata WHERE provider_id = ?')
+        .get('ollama') as { last_tested_at?: number; last_error_category?: string } | undefined;
+
+      const serviceStatus =
+        ollamaStatus === 'not_configured'
+          ? 'unknown'
+          : this.mapProviderStatusToServiceStatus(ollamaStatus);
+
+      return {
+        provider: 'ollama',
+        status: ollamaStatus,
+        isConfigured: ollamaConfigured,
+        credentialStatus,
+        serviceStatus,
+        activeModel: ollamaModel || undefined,
+        ollamaModel: ollamaModel || undefined,
+        ollamaCapability: this.ollamaProvider.getLastCapability(),
+        ollamaServerReachable: this.ollamaProvider.getLastServerReachable(),
+        ollamaModelCount: this.ollamaProvider.getLastModelCount(),
+        lastTestedAt: ollamaMeta?.last_tested_at,
+        lastErrorCategory: ollamaMeta?.last_error_category,
+      };
+    }
 
     const status: AIProviderStatus =
       providerSetting === 'gemini' ? geminiStatus : 'not_configured';
 
-    const meta = this.db
-      .prepare('SELECT last_tested_at, last_error_category FROM ai_provider_metadata WHERE provider_id = ?')
-      .get('gemini') as { last_tested_at?: number; last_error_category?: string } | undefined;
-
-    // Derive credential status independently of transient service errors.
-    // Mark as 'invalid' when the provider or persisted test metadata reports invalid_credential.
-    let credentialStatus: AICredentialStatus = 'not_configured';
-    if (isConfigured) {
-      const hasInvalidCredential =
-        geminiStatus === 'invalid_credential' ||
-        (geminiStatus === 'not_configured' && meta?.last_error_category === 'invalid_credential');
-      credentialStatus = hasInvalidCredential ? 'invalid' : 'verified';
-    }
-
-    // Derive service status from provider status.
-    // If no key is configured or provider is disabled, service is unknown.
-    // If status is 'not_configured' from the provider despite having a key, that means
-    // the provider hasn't been tested yet, so service status remains unknown until tested.
     let serviceStatus: AIServiceStatus = 'unknown';
-    if (!isConfigured || providerSetting !== 'gemini') {
-      serviceStatus = 'unknown';
-    } else if (status === 'not_configured') {
-      // Key exists but provider hasn't been tested yet
-      serviceStatus = 'unknown';
-    } else if (status === 'connected') {
-      serviceStatus = 'available';
-    } else if (status === 'temporarily_unavailable') {
-      serviceStatus = 'temporarily_unavailable';
-    } else if (status === 'daily_quota_exceeded') {
-      serviceStatus = 'daily_quota_exceeded';
-    } else if (status === 'rate_limited') {
-      serviceStatus = 'rate_limited';
-    } else if (status === 'offline') {
-      serviceStatus = 'offline';
-    } else if (status === 'error' || status === 'invalid_credential') {
-      serviceStatus = 'unknown';
+    if (hasGeminiKey && providerSetting === 'gemini' && status !== 'not_configured') {
+      serviceStatus = this.mapProviderStatusToServiceStatus(status);
     }
 
     return {
       provider: providerSetting,
       status,
-      isConfigured,
+      isConfigured: hasGeminiKey,
       credentialStatus,
       serviceStatus,
       maskedKey: maskedKey || undefined,
-      lastTestedAt: meta?.last_tested_at,
-      lastErrorCategory: meta?.last_error_category,
+      activeModel: providerSetting === 'gemini' ? GEMINI_DEFAULT_MODEL : undefined,
+      ollamaModel: ollamaModel || undefined,
+      ollamaCapability: this.ollamaProvider.getLastCapability(),
+      ollamaServerReachable: this.ollamaProvider.getLastServerReachable(),
+      ollamaModelCount: this.ollamaProvider.getLastModelCount(),
+      lastTestedAt: geminiMeta?.last_tested_at,
+      lastErrorCategory: geminiMeta?.last_error_category,
     };
+  }
+
+  public async setProvider(provider: AIProviderId): Promise<AIStatusInfo> {
+    if (!this.providers.has(provider)) {
+      throw new Error(`Unsupported AI provider: ${provider}`);
+    }
+    this.settingsStore.set('ai.provider', provider);
+    const updatedStatus = await this.getStatus();
+    this.pushStatusToDashboard(updatedStatus);
+    return updatedStatus;
+  }
+
+  public async listOllamaModels(): Promise<OllamaModelInfo[]> {
+    return this.ollamaProvider.listModels();
+  }
+
+  public async inspectOllama(model?: string): Promise<OllamaInspectionResult> {
+    const inspection = await this.ollamaProvider.inspectRuntime(model);
+    const now = Date.now();
+    const isReady = inspection.reachable && !inspection.errorCode;
+    const modelName = inspection.selectedModel || this.ollamaProvider.getSelectedModel() || null;
+
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO ai_provider_metadata (provider_id, is_configured, model, base_url, last_tested_at, last_error_category, updated_at)
+           VALUES ('ollama', ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(provider_id) DO UPDATE SET
+             is_configured = excluded.is_configured,
+             model = excluded.model,
+             base_url = excluded.base_url,
+             last_tested_at = excluded.last_tested_at,
+             last_error_category = excluded.last_error_category,
+             updated_at = excluded.updated_at`
+        )
+        .run(
+          isReady ? 1 : 0,
+          modelName,
+          this.ollamaProvider.getBaseUrl(),
+          now,
+          inspection.errorCode ?? null,
+          now
+        );
+    } catch (err) {
+      console.error('[AIService] Failed to update Ollama metadata:', err);
+    }
+
+    if (this.settingsStore.get('ai.provider') === 'ollama') {
+      this.pushStatusToDashboard(await this.getStatus());
+    }
+
+    return inspection;
+  }
+
+  public async selectOllamaModel(model: string): Promise<AIStatusInfo> {
+    const trimmed = model.trim();
+    if (!trimmed) {
+      throw new Error('Ollama model name cannot be empty.');
+    }
+
+    const installedModels = await this.ollamaProvider.listModels();
+    const matched = installedModels.find((m) => m.name === trimmed || m.model === trimmed);
+    if (!matched) {
+      throw new Error(
+        `Ollama model "${trimmed}" is not installed on the local server.`
+      );
+    }
+
+    const capability = await this.ollamaProvider.inspectModel(matched.name, matched.digest);
+    if (capability.isEmbeddingOnly || capability.chatCapable === false) {
+      throw new Error(
+        `Model "${matched.name}" is an embedding-only model and cannot be selected for chat.`
+      );
+    }
+
+    this.settingsStore.set('ai.ollamaModel', matched.name);
+    await this.inspectOllama(matched.name);
+    const updatedStatus = await this.getStatus();
+    this.pushStatusToDashboard(updatedStatus);
+    return updatedStatus;
   }
 
   public async testConnection(
     apiKey?: string
   ): Promise<{ success: boolean; error?: string; code?: AIProviderStatus }> {
+    const providerSetting = this.settingsStore.get('ai.provider');
+    if (apiKey === undefined && providerSetting === 'ollama') {
+      const inspection = await this.inspectOllama();
+      if (!inspection.reachable || inspection.errorCode) {
+        return {
+          success: false,
+          error: inspection.error || 'Unable to verify local Ollama runtime.',
+          code: inspection.errorCode || 'error',
+        };
+      }
+      return { success: true };
+    }
+
     const result = await this.geminiProvider.testConnection(apiKey);
     const now = Date.now();
 

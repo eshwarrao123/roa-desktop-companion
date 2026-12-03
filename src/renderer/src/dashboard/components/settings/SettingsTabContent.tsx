@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { CharacterManifest, PetMood } from '@shared/types/pet';
-import { AIProviderStatus } from '@shared/types/ai';
+import { AIProviderId, AIProviderStatus } from '@shared/types/ai';
 import { CompanionSettings } from './CompanionSettings';
 import { DesktopSettings } from './DesktopSettings';
 import { AISettings } from './AISettings';
@@ -23,7 +23,7 @@ export interface SettingsTabContentProps {
   
   // AI state
   isElectron: boolean;
-  aiProvider: 'disabled' | 'gemini';
+  aiProvider: AIProviderId;
   aiMaskedKey: string;
   aiStatus: AIProviderStatus;
   aiCredentialStatus: 'not_configured' | 'verified' | 'invalid';

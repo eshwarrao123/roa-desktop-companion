@@ -18,11 +18,14 @@ import {
   GlobalShortcutStatus,
 } from './system';
 import {
+  AIProviderId,
   AIStatusInfo,
   AIProviderStatus,
   AIMessage,
   AIChatResponse,
   ToolActivity,
+  OllamaModelInfo,
+  OllamaInspectionResult,
 } from './ai';
 
 export interface PetEvent {
@@ -118,6 +121,10 @@ export interface ElectronRoaAPI {
     ) => Promise<{ success: boolean; error?: string; code?: AIProviderStatus }>;
     saveCredential: (apiKey: string) => Promise<boolean>;
     removeCredential: () => Promise<boolean>;
+    setProvider: (provider: AIProviderId) => Promise<AIStatusInfo>;
+    listOllamaModels: () => Promise<OllamaModelInfo[]>;
+    inspectOllama: (model?: string) => Promise<OllamaInspectionResult>;
+    selectOllamaModel: (model: string) => Promise<AIStatusInfo>;
     chat: (message: string) => Promise<AIChatResponse>;
     getMessages: () => Promise<AIMessage[]>;
     clearConversation: () => Promise<void>;

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { AIProviderStatus } from '@shared/types/ai';
+import { AIProviderId } from '@shared/types/ai';
 import { SectionLabel } from '../ui/SectionLabel';
 import { Divider } from '../ui/Divider';
 import { Toggle } from '../ui/Toggle';
@@ -11,7 +11,7 @@ import { Eye, EyeOff } from 'lucide-react';
 
 export interface AISettingsProps {
   isElectron: boolean;
-  aiProvider: 'disabled' | 'gemini';
+  aiProvider: AIProviderId;
   aiMaskedKey: string;
   aiCredentialStatus: 'not_configured' | 'verified' | 'invalid';
   aiServiceStatus: 'available' | 'temporarily_unavailable' | 'rate_limited' | 'daily_quota_exceeded' | 'offline' | 'unknown';

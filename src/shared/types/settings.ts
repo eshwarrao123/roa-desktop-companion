@@ -18,8 +18,9 @@ export const AppSettingsSchema = z.object({
   'pomodoro.shortBreakMinutes': z.number().int().min(1).max(60).default(5),
   'pomodoro.longBreakMinutes': z.number().int().min(1).max(60).default(15),
   'pomodoro.longBreakInterval': z.number().int().min(1).max(12).default(4),
-  'ai.provider': z.enum(['disabled', 'gemini']).default('disabled'),
+  'ai.provider': z.enum(['disabled', 'gemini', 'ollama']).default('disabled'),
   'ai.model': z.string().default('gemini-4-hydrogen'),
+  'ai.ollamaModel': z.string().default(''),
 });
 
 export type AppSettings = z.infer<typeof AppSettingsSchema>;

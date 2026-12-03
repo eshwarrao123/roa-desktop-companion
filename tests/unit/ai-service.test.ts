@@ -95,26 +95,40 @@ describe('AIService', () => {
             },
           };
         }
-        if (sql.includes('SELECT last_tested_at, last_error_category FROM ai_provider_metadata')) {
-          return {
-            get: () => metadataDb.get('gemini'),
-          };
-        }
-        if (sql.includes('INSERT INTO ai_provider_metadata')) {
-          return {
-            run: (isConf: number, model: string, tested: number, err: any, upd: number) => {
-              metadataDb.set('gemini', {
-                provider_id: 'gemini',
-                is_configured: isConf,
-                model,
-                last_tested_at: tested,
-                last_error_category: err,
-                updated_at: upd,
-              });
-              return { changes: 1 };
-            },
-          };
-        }
+    if (sql.includes('SELECT last_tested_at, last_error_category FROM ai_provider_metadata')) {
+      return {
+        get: (providerId: string) => metadataDb.get(providerId),
+      };
+    }
+    if (sql.includes('INSERT INTO ai_provider_metadata')) {
+      return {
+        run: (...args: any[]) => {
+          if (sql.includes("'ollama'")) {
+            const [isConf, model, baseUrl, tested, err, upd] = args;
+            metadataDb.set('ollama', {
+              provider_id: 'ollama',
+              is_configured: isConf,
+              model,
+              base_url: baseUrl,
+              last_tested_at: tested,
+              last_error_category: err,
+              updated_at: upd,
+            });
+          } else {
+            const [isConf, model, tested, err, upd] = args;
+            metadataDb.set('gemini', {
+              provider_id: 'gemini',
+              is_configured: isConf,
+              model,
+              last_tested_at: tested,
+              last_error_category: err,
+              updated_at: upd,
+            });
+          }
+          return { changes: 1 };
+        },
+      };
+    }
         if (sql.includes('UPDATE ai_provider_metadata')) {
           return {
             run: () => {
@@ -407,5 +421,135 @@ describe('AIService', () => {
     // Logged error must not expose the API key
     const logged = consoleErrorSpy.mock.calls.flat().join(' ');
     expect(logged).not.toContain(secretKey);
+  });
+
+  describe('Ollama provider integration and isolation', () => {
+    let fetchMock: ReturnType<typeof vi.fn>;
+
+    beforeEach(() => {
+      fetchMock = vi.fn();
+      vi.stubGlobal('fetch', fetchMock);
+    });
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it('operates Ollama without requiring Gemini API credentials and preserves Gemini settings', async () => {
+      await credentialStore.saveApiKey('AIzaSyExistingGeminiKey1234567890123456');
+
+      fetchMock
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ models: [{ name: 'qwen3:8b', digest: 'd1' }] }), { status: 200 })
+        )
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ capabilities: ['completion', 'tools'] }), { status: 200 })
+        )
+        .mockResolvedValueOnce(new Response(JSON.stringify({ version: '0.12.0' }), { status: 200 }))
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ models: [{ name: 'qwen3:8b', digest: 'd1' }] }), { status: 200 })
+        );
+
+      await aiService.selectOllamaModel('qwen3:8b');
+      const status = await aiService.setProvider('ollama');
+
+      expect(status.provider).toBe('ollama');
+      expect(status.isConfigured).toBe(true);
+      expect(status.ollamaModel).toBe('qwen3:8b');
+      expect(status.maskedKey).toBeUndefined();
+      // Gemini model setting must remain untouched
+      expect(settingsStore.get('ai.model')).toBe('gemini-4-hydrogen');
+      expect(settingsStore.get('ai.ollamaModel')).toBe('qwen3:8b');
+
+      // Remove Gemini key — Ollama must remain configured and functional
+      await credentialStore.removeApiKey();
+      fetchMock
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ models: [{ name: 'qwen3:8b', digest: 'd1' }] }), { status: 200 })
+        )
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({ message: { role: 'assistant', content: 'Offline local reply' }, done: true }),
+            { status: 200 }
+          )
+        );
+
+      const reply = await aiService.chat('Hello local model');
+      expect(reply.message.content).toBe('Offline local reply');
+      expect(mockInteractionsCreate).not.toHaveBeenCalled();
+    });
+
+    it('never falls back to Gemini when Ollama is unreachable', async () => {
+      await credentialStore.saveApiKey('AIzaSyValidGeminiKey123456789012345678');
+      settingsStore.set('ai.ollamaModel', 'qwen3:8b');
+      await aiService.setProvider('ollama');
+
+      fetchMock.mockRejectedValueOnce(
+        Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } })
+      );
+
+      await expect(aiService.chat('Hello')).rejects.toThrow('Ollama is not running');
+      expect(mockInteractionsCreate).not.toHaveBeenCalled();
+
+      const status = await aiService.getStatus();
+      expect(status.provider).toBe('ollama');
+      expect(status.serviceStatus).toBe('offline');
+    });
+
+    it('rejects selecting an uninstalled or embedding-only Ollama model without substituting', async () => {
+      settingsStore.set('ai.ollamaModel', 'qwen3:8b');
+
+      fetchMock.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            models: [
+              { name: 'llama3.2:3b', digest: 'd1' },
+              { name: 'nomic-embed-text:latest', digest: 'd2' },
+            ],
+          }),
+          { status: 200 }
+        )
+      );
+
+      await expect(aiService.selectOllamaModel('nonexistent:7b')).rejects.toThrow('not installed');
+      expect(settingsStore.get('ai.ollamaModel')).toBe('qwen3:8b');
+
+      fetchMock
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              models: [{ name: 'nomic-embed-text:latest', digest: 'd2' }],
+            }),
+            { status: 200 }
+          )
+        )
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ capabilities: ['embedding'] }), { status: 200 })
+        );
+
+      await expect(aiService.selectOllamaModel('nomic-embed-text:latest')).rejects.toThrow(
+        'embedding-only'
+      );
+      expect(settingsStore.get('ai.ollamaModel')).toBe('qwen3:8b');
+    });
+
+    it('routes testConnection to Ollama when ollama provider is active and no Gemini key is passed', async () => {
+      settingsStore.set('ai.ollamaModel', 'qwen3:8b');
+      await aiService.setProvider('ollama');
+
+      fetchMock
+        .mockResolvedValueOnce(new Response(JSON.stringify({ version: '0.12.0' }), { status: 200 }))
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ models: [{ name: 'qwen3:8b', digest: 'd1' }] }), { status: 200 })
+        )
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ capabilities: ['completion', 'tools'] }), { status: 200 })
+        );
+
+      const res = await aiService.testConnection();
+      expect(res).toEqual({ success: true });
+      expect(mockInteractionsCreate).not.toHaveBeenCalled();
+      expect(metadataDb.get('ollama')?.is_configured).toBe(1);
+    });
   });
 });
