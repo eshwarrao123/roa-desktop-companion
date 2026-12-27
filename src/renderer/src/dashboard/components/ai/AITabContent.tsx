@@ -4,6 +4,7 @@ import { ConversationView } from './ConversationView';
 import { Composer } from './Composer';
 import { ContextPanel } from './ContextPanel';
 import { StatusPip } from '../ui/StatusPip';
+import { getActiveAIReadySummary } from '../settings/aiStatusHelpers';
 import { AlertCircle, WifiOff, Trash2, ArrowRight, Sparkles } from 'lucide-react';
 
 interface AITabContentProps {
@@ -107,12 +108,12 @@ export const AITabContent: React.FC<AITabContentProps> = ({ onNavigateToSettings
     { label: 'Today summary', query: 'Give me a summary of my day and upcoming reminders' },
   ];
 
-  const isConfigured = statusInfo?.isConfigured && statusInfo?.provider === 'gemini';
+  const aiSummary = getActiveAIReadySummary(statusInfo);
+  const isConfigured = aiSummary.isConfigured;
   const serviceStatus = statusInfo?.serviceStatus ?? 'unknown';
-  const isFullyAvailable = isConfigured && serviceStatus === 'available';
-  const isDailyQuota = serviceStatus === 'daily_quota_exceeded';
+  const isDailyQuota = statusInfo?.provider === 'gemini' && serviceStatus === 'daily_quota_exceeded';
   const isTemporarilyUnavailable = serviceStatus === 'temporarily_unavailable';
-  const isReady = isConfigured && serviceStatus !== 'offline';
+  const isOllamaOffline = statusInfo?.provider === 'ollama' && serviceStatus === 'offline';
 
   return (
     <div className="flex gap-8 h-[calc(100vh-140px)] max-w-7xl">
@@ -123,9 +124,9 @@ export const AITabContent: React.FC<AITabContentProps> = ({ onNavigateToSettings
           <div className="flex items-center gap-3">
             <h2 className="text-page-title-sm text-roa-text-primary">Ask Roa</h2>
             <StatusPip
-              color={isFullyAvailable ? 'sage' : isReady ? 'gray' : 'gray'}
+              color={aiSummary.pipColor}
               size="sm"
-              label={isFullyAvailable ? 'Ready' : isReady ? 'Configured' : 'Not configured'}
+              label={aiSummary.label}
             />
           </div>
 
@@ -181,7 +182,24 @@ export const AITabContent: React.FC<AITabContentProps> = ({ onNavigateToSettings
                 Service Temporarily Unavailable
               </span>
               <span className="text-roa-text-muted block mt-0.5">
-                Gemini is under high demand right now. Your API key is valid. Try again in a moment.
+                {statusInfo?.provider === 'ollama'
+                  ? 'Local Ollama timed out or is temporarily unavailable. Try again in a moment.'
+                  : 'Gemini is under high demand right now. Your API key is valid. Try again in a moment.'}
+              </span>
+            </div>
+          </div>
+        )}
+
+        {/* Ollama Offline Notice */}
+        {isElectron && isOllamaOffline && (
+          <div className="mt-4 p-4 rounded-roa bg-roa-raised border border-roa-clay/20 flex items-start gap-3">
+            <WifiOff className="w-4 h-4 text-roa-clay shrink-0 mt-0.5" />
+            <div className="text-xs">
+              <span className="font-semibold text-roa-text-primary block">
+                Ollama Offline
+              </span>
+              <span className="text-roa-text-muted block mt-0.5">
+                ROA cannot reach local Ollama at http://localhost:11434. Start Ollama or check Settings.
               </span>
             </div>
           </div>
@@ -193,7 +211,7 @@ export const AITabContent: React.FC<AITabContentProps> = ({ onNavigateToSettings
             <div className="flex items-center gap-2.5">
               <Sparkles className="w-4 h-4 text-roa-sage shrink-0" />
               <span className="text-xs text-roa-text-secondary">
-                Add your Google Gemini API key in Settings to activate natural-language reminders, timers, and chat.
+                Choose Gemini 4 Hydrogen or a local Ollama model in Settings to activate natural-language reminders, timers, and chat.
               </span>
             </div>
             {onNavigateToSettings && (
@@ -201,7 +219,7 @@ export const AITabContent: React.FC<AITabContentProps> = ({ onNavigateToSettings
                 onClick={onNavigateToSettings}
                 className="flex items-center gap-1 px-3 py-1.5 rounded-roa border border-roa-sage text-roa-sage hover:bg-roa-raised text-xs font-semibold shrink-0 ml-3 transition-colors"
               >
-                Setup Key
+                Configure AI
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
             )}

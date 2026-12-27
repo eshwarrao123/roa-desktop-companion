@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { SectionLabel } from '../ui/SectionLabel';
-import { AIProviderId, AIProviderStatus } from '@shared/types/ai';
+import { AIStatusInfo } from '@shared/types/ai';
+import { getActiveAIReadySummary } from '../settings/aiStatusHelpers';
 
 interface QuickActionsProps {
   onNavigateToFocus: () => void;
@@ -13,20 +14,13 @@ export const QuickActions: React.FC<QuickActionsProps> = ({
   onNavigateToReminders,
   onNavigateToAI,
 }) => {
-  const [aiStatus, setAiStatus] = useState<AIProviderStatus>('not_configured');
-  const [aiProvider, setAiProvider] = useState<AIProviderId>('disabled');
+  const [statusInfo, setStatusInfo] = useState<AIStatusInfo | null>(null);
 
   useEffect(() => {
     if (window.roa?.ai?.getStatus) {
-      window.roa.ai.getStatus().then((info) => {
-        setAiProvider(info.provider);
-        setAiStatus(info.status);
-      }).catch(console.error);
+      window.roa.ai.getStatus().then(setStatusInfo).catch(console.error);
 
-      const unsubscribe = window.roa.ai.onStatusChanged?.((info) => {
-        setAiProvider(info.provider);
-        setAiStatus(info.status);
-      });
+      const unsubscribe = window.roa.ai.onStatusChanged?.(setStatusInfo);
 
       return () => {
         unsubscribe?.();
@@ -35,7 +29,7 @@ export const QuickActions: React.FC<QuickActionsProps> = ({
     return undefined;
   }, []);
 
-  const isAIAvailable = aiProvider === 'gemini' && aiStatus === 'connected';
+  const isAIAvailable = getActiveAIReadySummary(statusInfo).isAvailable;
 
   return (
     <div className="space-y-3">

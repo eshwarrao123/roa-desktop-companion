@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { PetMood, PetPosition, CharacterManifest } from '@shared/types/pet';
 import { AppSettings } from '@shared/types/settings';
 import { FocusTabContent } from './components/focus';
@@ -6,7 +6,21 @@ import { AITabContent } from './components/ai/AITabContent';
 import { HomeTabContent } from './components/home';
 import { RemindersTabContent } from './components/reminders';
 import { SettingsTabContent } from './components/settings';
-import { AIProviderId, AIProviderStatus } from '@shared/types/ai';
+import {
+  AIProviderId,
+  AIProviderStatus,
+  AICredentialStatus,
+  AIServiceStatus,
+  AIStatusInfo,
+  OllamaCapabilityState,
+  OllamaInspectionResult,
+  OllamaModelInfo,
+} from '@shared/types/ai';
+import {
+  FeedbackTone,
+  getSaveCredentialFeedback,
+  getTestConnectionFeedback,
+} from './components/settings/aiStatusHelpers';
 import { DashboardShell } from './layout/DashboardShell';
 import { TimerToast } from './components/ui/TimerToast';
 import { ReminderToast } from './components/ui/ReminderToast';
@@ -32,13 +46,66 @@ export const DashboardApp: React.FC = () => {
   const isElectron = typeof window !== 'undefined' && Boolean(window.roa);
   const [aiProvider, setAiProvider] = useState<AIProviderId>('disabled');
   const [aiMaskedKey, setAiMaskedKey] = useState('');
-  const [aiInputKey, setAiInputKey] = useState('');
   const [aiStatus, setAiStatus] = useState<AIProviderStatus>('not_configured');
-  const [aiCredentialStatus, setAiCredentialStatus] = useState<'not_configured' | 'verified' | 'invalid'>('not_configured');
-  const [aiServiceStatus, setAiServiceStatus] = useState<'available' | 'temporarily_unavailable' | 'rate_limited' | 'daily_quota_exceeded' | 'offline' | 'unknown'>('unknown');
+  const [aiCredentialStatus, setAiCredentialStatus] = useState<AICredentialStatus>('not_configured');
+  const [aiServiceStatus, setAiServiceStatus] = useState<AIServiceStatus>('unknown');
+  const [aiLastErrorCategory, setAiLastErrorCategory] = useState<string | undefined>(undefined);
   const [aiTesting, setAiTesting] = useState(false);
+  const [aiSwitching, setAiSwitching] = useState(false);
   const [aiFeedback, setAiFeedback] = useState<string | null>(null);
-  const [isEditingKey, setIsEditingKey] = useState(false);
+  const [aiFeedbackTone, setAiFeedbackTone] = useState<FeedbackTone>('neutral');
+  const [ollamaModel, setOllamaModel] = useState('');
+  const [ollamaModels, setOllamaModels] = useState<OllamaModelInfo[]>([]);
+  const [ollamaCapability, setOllamaCapability] = useState<OllamaCapabilityState | undefined>(undefined);
+  const [ollamaInspection, setOllamaInspection] = useState<OllamaInspectionResult | null>(null);
+  const [ollamaLoading, setOllamaLoading] = useState(false);
+  const [ollamaSelecting, setOllamaSelecting] = useState(false);
+
+  const aiProviderRef = useRef<AIProviderId>('disabled');
+  const ollamaModelRef = useRef('');
+  const ollamaRefreshInFlightRef = useRef(false);
+
+  const applyAiStatusInfo = useCallback((info: AIStatusInfo) => {
+    aiProviderRef.current = info.provider;
+    setAiProvider(info.provider);
+    setAiMaskedKey(info.maskedKey || '');
+    setAiStatus(info.status);
+    setAiCredentialStatus(info.credentialStatus ?? 'not_configured');
+    setAiServiceStatus(info.serviceStatus ?? 'unknown');
+    setAiLastErrorCategory(info.lastErrorCategory);
+    if (info.ollamaModel !== undefined) {
+      ollamaModelRef.current = info.ollamaModel;
+      setOllamaModel(info.ollamaModel);
+    }
+    setOllamaCapability(info.ollamaCapability);
+  }, []);
+
+  const refreshOllamaRuntime = useCallback(async (modelOverride?: string) => {
+    if (!window.roa?.ai?.inspectOllama || ollamaRefreshInFlightRef.current) return;
+    ollamaRefreshInFlightRef.current = true;
+    setOllamaLoading(true);
+    try {
+      const inspection = await window.roa.ai.inspectOllama(modelOverride);
+      setOllamaInspection(inspection);
+      setOllamaModels(inspection.models);
+      if (inspection.reachable && inspection.selectedModelInstalled) {
+        setOllamaCapability(inspection.selectedModelToolSupport);
+      } else {
+        setOllamaCapability(undefined);
+      }
+      const latestStatus = await window.roa.ai.getStatus?.();
+      if (latestStatus) {
+        applyAiStatusInfo(latestStatus);
+      }
+    } catch (err: any) {
+      setOllamaInspection(null);
+      setAiFeedbackTone('error');
+      setAiFeedback(err?.message || 'Unable to inspect local Ollama server.');
+    } finally {
+      ollamaRefreshInFlightRef.current = false;
+      setOllamaLoading(false);
+    }
+  }, [applyAiStatusInfo]);
 
   useEffect(() => {
     // Load initial data via typed IPC
@@ -56,6 +123,10 @@ export const DashboardApp: React.FC = () => {
         setLowBatteryThreshold(settings['system.lowBatteryThreshold']);
         setIdleReaction(settings['system.idleReaction']);
         setIdleThresholdSeconds(settings['system.idleThresholdSeconds']);
+        if (settings['ai.ollamaModel'] !== undefined) {
+          ollamaModelRef.current = settings['ai.ollamaModel'];
+          setOllamaModel(settings['ai.ollamaModel']);
+        }
       }).catch(console.error);
 
       window.roa.system.getStartupStatus().then(setStartWithWindows).catch(console.error);
@@ -66,20 +137,33 @@ export const DashboardApp: React.FC = () => {
       window.roa.app.getVersion().then(setAppVersion).catch(console.error);
 
       window.roa.ai?.getStatus?.().then((info) => {
-        setAiProvider(info.provider);
-        setAiMaskedKey(info.maskedKey || '');
-        setAiStatus(info.status);
-        setAiCredentialStatus(info.credentialStatus ?? 'not_configured');
-        setAiServiceStatus(info.serviceStatus ?? 'unknown');
+        applyAiStatusInfo(info);
+        if (info.provider === 'ollama') {
+          void refreshOllamaRuntime();
+        }
       }).catch(console.error);
 
-      // Listen for AI service status push updates (e.g. after a chat error)
+      // Listen for AI service status push updates (e.g. after a chat error or provider switch)
       const unsubAiStatus = window.roa.ai?.onStatusChanged?.((info) => {
-        setAiProvider(info.provider);
-        setAiMaskedKey(info.maskedKey || '');
-        setAiStatus(info.status);
-        setAiCredentialStatus(info.credentialStatus ?? 'not_configured');
-        setAiServiceStatus(info.serviceStatus ?? 'unknown');
+        applyAiStatusInfo(info);
+      });
+
+      // Synchronize AI provider/model changes pushed via settings broadcast (M18)
+      const unsubSettings = window.roa.settings?.onChanged?.((changes) => {
+        const providerChanged =
+          changes['ai.provider'] !== undefined && changes['ai.provider'] !== aiProviderRef.current;
+        const modelChanged =
+          changes['ai.ollamaModel'] !== undefined &&
+          changes['ai.ollamaModel'] !== ollamaModelRef.current;
+
+        if (providerChanged || modelChanged) {
+          window.roa.ai?.getStatus?.().then((info) => {
+            applyAiStatusInfo(info);
+            if (providerChanged && info.provider === 'ollama') {
+              void refreshOllamaRuntime();
+            }
+          }).catch(console.error);
+        }
       });
 
       // Listen for mood changes
@@ -99,13 +183,14 @@ export const DashboardApp: React.FC = () => {
 
       return () => {
         unsubAiStatus?.();
+        unsubSettings?.();
         unsubscribeMood();
         unsubscribeChar();
         clearInterval(posInterval);
       };
     }
     return undefined;
-  }, []);
+  }, [applyAiStatusInfo, refreshOllamaRuntime]);
 
   const handleSelectCharacter = (id: string) => {
     window.roa?.character?.setActive?.(id).catch(console.error);
@@ -173,62 +258,76 @@ export const DashboardApp: React.FC = () => {
     window.roa?.settings?.set?.('system.idleThresholdSeconds', val);
   };
 
-  const handleToggleAiProvider = async () => {
-    if (!window.roa?.settings) return;
-    const next = aiProvider === 'disabled' ? 'gemini' : 'disabled';
-    setAiProvider(next);
-    await window.roa.settings.set('ai.provider', next);
-    const info = await window.roa.ai?.getStatus?.();
-    if (info) {
-      setAiStatus(info.status);
-      setAiCredentialStatus(info.credentialStatus ?? 'not_configured');
-      setAiServiceStatus(info.serviceStatus ?? 'unknown');
+  const handleSelectAiProvider = async (nextProvider: AIProviderId) => {
+    if (!window.roa?.ai?.setProvider || aiSwitching || nextProvider === aiProviderRef.current) {
+      return;
+    }
+    setAiSwitching(true);
+    setAiFeedback(null);
+    try {
+      const updated = await window.roa.ai.setProvider(nextProvider);
+      applyAiStatusInfo(updated);
+      if (nextProvider === 'ollama') {
+        void refreshOllamaRuntime();
+      }
+    } catch (err: any) {
+      setAiFeedbackTone('error');
+      setAiFeedback(`Failed to switch AI provider: ${err?.message || 'Unknown error'}`);
+    } finally {
+      setAiSwitching(false);
+    }
+  };
+
+  const handleSelectOllamaModel = async (model: string) => {
+    if (!window.roa?.ai?.selectOllamaModel || ollamaSelecting || !model.trim()) return;
+    setOllamaSelecting(true);
+    setAiFeedback(null);
+    try {
+      const updated = await window.roa.ai.selectOllamaModel(model);
+      applyAiStatusInfo(updated);
+      const inspection = await window.roa.ai.inspectOllama?.(model);
+      if (inspection) {
+        setOllamaInspection(inspection);
+        setOllamaModels(inspection.models);
+      }
+      setAiFeedbackTone('success');
+      setAiFeedback(`Selected Ollama model "${model}".`);
+    } catch (err: any) {
+      setAiFeedbackTone('error');
+      setAiFeedback(err?.message || 'Unable to select the requested Ollama model.');
+    } finally {
+      setOllamaSelecting(false);
     }
   };
 
   const handleTestAiConnection = async (testKey?: string) => {
+    if (aiTesting) return;
     setAiTesting(true);
     setAiFeedback(null);
     try {
       if (!window.roa?.ai) {
+        setAiFeedbackTone('error');
         setAiFeedback('AI service is only available inside the ROA desktop application.');
         setAiStatus('not_configured');
         return;
       }
       const res = await window.roa.ai.testConnection(testKey);
-      if (res?.success) {
-        setAiFeedback('Connection verified successfully.');
-        setAiStatus('connected');
-        setAiCredentialStatus('verified');
-        setAiServiceStatus('available');
-      } else {
-        const code = res?.code as AIProviderStatus | undefined;
-        setAiStatus(code ?? 'error');
-        // Only mark credential invalid for actual auth failures
-        if (code === 'invalid_credential') {
-          setAiCredentialStatus('invalid');
-          setAiFeedback('Invalid API key. Please check your key from Google AI Studio.');
-        } else if (code === 'daily_quota_exceeded') {
-          setAiCredentialStatus('verified');
-          setAiServiceStatus('daily_quota_exceeded');
-          setAiFeedback("Gemini's free daily limit has been reached. Your key is valid — try again after the quota resets.");
-        } else if (code === 'temporarily_unavailable') {
-          setAiCredentialStatus('verified');
-          setAiServiceStatus('temporarily_unavailable');
-          setAiFeedback('Gemini is temporarily unavailable. Your key is valid — try again in a moment.');
-        } else if (code === 'rate_limited') {
-          setAiCredentialStatus('verified');
-          setAiServiceStatus('rate_limited');
-          setAiFeedback('Rate limit reached. Please wait a moment and try again.');
-        } else if (code === 'offline') {
-          setAiServiceStatus('offline');
-          setAiFeedback('Network error: Unable to reach Gemini. Please check your internet connection.');
-        } else {
-          setAiFeedback(`Connection failed: ${res?.error || 'Unknown error'}`);
-        }
+      const feedback = getTestConnectionFeedback(aiProviderRef.current, res);
+      setAiFeedbackTone(feedback.tone);
+      setAiFeedback(feedback.message);
+
+      const latest = await window.roa.ai.getStatus?.();
+      if (latest) {
+        applyAiStatusInfo(latest);
+      }
+      if (aiProviderRef.current === 'ollama' && window.roa.ai.inspectOllama) {
+        const inspection = await window.roa.ai.inspectOllama();
+        setOllamaInspection(inspection);
+        setOllamaModels(inspection.models);
       }
     } catch (err: any) {
-      setAiFeedback(`Error: ${err?.message || err}`);
+      setAiFeedbackTone('error');
+      setAiFeedback(`Connection failed: ${err?.message || 'Unknown error'}`);
       setAiStatus('error');
     } finally {
       setAiTesting(false);
@@ -236,8 +335,9 @@ export const DashboardApp: React.FC = () => {
   };
 
   const handleSaveAiCredential = async (key: string) => {
-    if (!key.trim()) return;
+    if (!key.trim() || aiTesting) return;
     if (!window.roa?.ai) {
+      setAiFeedbackTone('error');
       setAiFeedback('Cannot save credentials outside the ROA desktop application.');
       return;
     }
@@ -247,43 +347,35 @@ export const DashboardApp: React.FC = () => {
       const verified = await window.roa.ai.saveCredential(key);
       const info = await window.roa.ai.getStatus();
       if (info) {
-        setAiProvider(info.provider);
-        setAiMaskedKey(info.maskedKey || '');
-        setAiStatus(info.status);
-        setAiCredentialStatus(info.credentialStatus ?? 'not_configured');
-        setAiServiceStatus(info.serviceStatus ?? 'unknown');
+        applyAiStatusInfo(info);
       }
-      if (verified && info?.serviceStatus === 'available') {
-        setAiFeedback('Credential saved and verified!');
-      } else if (info?.credentialStatus === 'invalid' || info?.lastErrorCategory === 'invalid_credential') {
-        setAiFeedback('API key stored, but verification failed: Invalid API key. Gemini remains disabled until verified.');
-      } else if (info?.lastErrorCategory === 'daily_quota_exceeded') {
-        setAiFeedback("API key stored, but verification could not complete: Gemini's free daily limit has been reached.");
-      } else if (info?.lastErrorCategory === 'rate_limited') {
-        setAiFeedback('API key stored, but verification hit a rate limit. Please test connection again shortly.');
-      } else if (info?.lastErrorCategory === 'temporarily_unavailable') {
-        setAiFeedback('API key stored, but Gemini is temporarily unavailable. Please test connection again in a moment.');
-      } else if (info?.lastErrorCategory === 'offline') {
-        setAiFeedback('API key stored, but ROA could not reach Gemini. Check your internet connection and test again.');
-      } else {
-        setAiFeedback('API key stored, but verification failed. Gemini remains disabled until verified.');
-      }
+      const feedback = getSaveCredentialFeedback(verified, info ?? null);
+      setAiFeedbackTone(feedback.tone);
+      setAiFeedback(feedback.message);
     } catch (err: any) {
-      setAiFeedback(`Save failed: ${err?.message || err}`);
+      setAiFeedbackTone('error');
+      setAiFeedback(`Save failed: ${err?.message || 'Unknown error'}`);
     } finally {
       setAiTesting(false);
     }
   };
 
   const handleRemoveAiCredential = async () => {
-    if (!window.roa?.ai) return;
+    if (!window.roa?.ai || aiTesting || aiSwitching) return;
     await window.roa.ai.removeCredential();
-    setAiProvider('disabled');
-    setAiMaskedKey('');
-    setAiStatus('not_configured');
-    setAiCredentialStatus('not_configured');
-    setAiServiceStatus('unknown');
-    setAiFeedback('Credential removed.');
+    const info = await window.roa.ai.getStatus?.();
+    if (info) {
+      applyAiStatusInfo(info);
+    } else {
+      aiProviderRef.current = 'disabled';
+      setAiProvider('disabled');
+      setAiMaskedKey('');
+      setAiStatus('not_configured');
+      setAiCredentialStatus('not_configured');
+      setAiServiceStatus('unknown');
+    }
+    setAiFeedbackTone('neutral');
+    setAiFeedback('Gemini API key removed.');
   };
 
 
@@ -334,8 +426,17 @@ export const DashboardApp: React.FC = () => {
             aiStatus={aiStatus}
             aiCredentialStatus={aiCredentialStatus}
             aiServiceStatus={aiServiceStatus}
+            aiLastErrorCategory={aiLastErrorCategory}
             aiTesting={aiTesting}
+            aiSwitching={aiSwitching}
             aiFeedback={aiFeedback}
+            aiFeedbackTone={aiFeedbackTone}
+            ollamaModel={ollamaModel}
+            ollamaModels={ollamaModels}
+            ollamaCapability={ollamaCapability}
+            ollamaInspection={ollamaInspection}
+            ollamaLoading={ollamaLoading}
+            ollamaSelecting={ollamaSelecting}
             onSelectCharacter={handleSelectCharacter}
             onMoodChange={handleMoodChange}
             onToggleAlwaysOnTop={handleToggleAlwaysOnTop}
@@ -345,10 +446,12 @@ export const DashboardApp: React.FC = () => {
             onToggleStartWithWindows={handleToggleStartWithWindows}
             onToggleLowBatteryNotif={handleToggleLowBatteryNotif}
             onLowBatteryThresholdChange={handleLowBatteryThresholdChange}
-            onToggleAiProvider={handleToggleAiProvider}
+            onSelectAiProvider={handleSelectAiProvider}
             onTestAiConnection={handleTestAiConnection}
             onSaveAiCredential={handleSaveAiCredential}
             onRemoveAiCredential={handleRemoveAiCredential}
+            onRefreshOllama={refreshOllamaRuntime}
+            onSelectOllamaModel={handleSelectOllamaModel}
           />
         )}
       </DashboardShell>

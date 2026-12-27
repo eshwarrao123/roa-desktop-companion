@@ -4,6 +4,7 @@ import { Timer } from '@shared/types/timers';
 import { SectionLabel } from '../ui/SectionLabel';
 import { StatusPip } from '../ui/StatusPip';
 import { AIStatusInfo } from '@shared/types/ai';
+import { getActiveAIReadySummary } from '../settings/aiStatusHelpers';
 
 interface ContextPanelProps {
   statusInfo: AIStatusInfo | null;
@@ -51,9 +52,7 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({ statusInfo }) => {
     return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
   };
 
-  const isConfigured = statusInfo?.isConfigured && statusInfo?.provider === 'gemini';
-  const isAvailable = statusInfo?.serviceStatus === 'available';
-  const isReady = isConfigured && statusInfo?.serviceStatus !== 'offline';
+  const aiSummary = getActiveAIReadySummary(statusInfo);
 
   return (
     <div className="space-y-6">
@@ -117,9 +116,9 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({ statusInfo }) => {
             AI
           </p>
           <StatusPip
-            color={isAvailable ? 'sage' : isReady ? 'gray' : 'gray'}
+            color={aiSummary.pipColor}
             size="sm"
-            label={isAvailable ? 'Ready' : isReady ? 'Configured' : 'Not configured'}
+            label={aiSummary.label}
           />
         </div>
       </div>

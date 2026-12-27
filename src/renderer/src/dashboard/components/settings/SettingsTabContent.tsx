@@ -1,9 +1,18 @@
 import React, { useEffect, useState } from 'react';
 import { CharacterManifest, PetMood } from '@shared/types/pet';
-import { AIProviderId, AIProviderStatus } from '@shared/types/ai';
+import {
+  AIProviderId,
+  AIProviderStatus,
+  AICredentialStatus,
+  AIServiceStatus,
+  OllamaCapabilityState,
+  OllamaInspectionResult,
+  OllamaModelInfo,
+} from '@shared/types/ai';
 import { CompanionSettings } from './CompanionSettings';
 import { DesktopSettings } from './DesktopSettings';
 import { AISettings } from './AISettings';
+import { FeedbackTone } from './aiStatusHelpers';
 import { AlertCircle } from 'lucide-react';
 
 export interface SettingsTabContentProps {
@@ -26,11 +35,20 @@ export interface SettingsTabContentProps {
   aiProvider: AIProviderId;
   aiMaskedKey: string;
   aiStatus: AIProviderStatus;
-  aiCredentialStatus: 'not_configured' | 'verified' | 'invalid';
-  aiServiceStatus: 'available' | 'temporarily_unavailable' | 'rate_limited' | 'daily_quota_exceeded' | 'offline' | 'unknown';
+  aiCredentialStatus: AICredentialStatus;
+  aiServiceStatus: AIServiceStatus;
+  aiLastErrorCategory?: string;
   aiTesting: boolean;
+  aiSwitching: boolean;
   aiFeedback: string | null;
-  
+  aiFeedbackTone: FeedbackTone;
+  ollamaModel: string;
+  ollamaModels: OllamaModelInfo[];
+  ollamaCapability?: OllamaCapabilityState;
+  ollamaInspection: OllamaInspectionResult | null;
+  ollamaLoading: boolean;
+  ollamaSelecting: boolean;
+
   // Handlers
   onSelectCharacter: (id: string) => void;
   onMoodChange: (mood: PetMood) => void;
@@ -41,10 +59,12 @@ export interface SettingsTabContentProps {
   onToggleStartWithWindows: () => void;
   onToggleLowBatteryNotif: () => void;
   onLowBatteryThresholdChange: (val: number) => void;
-  onToggleAiProvider: () => void;
+  onSelectAiProvider: (provider: AIProviderId) => void;
   onTestAiConnection: (testKey?: string) => void;
   onSaveAiCredential: (key: string) => void;
   onRemoveAiCredential: () => void;
+  onRefreshOllama: () => void;
+  onSelectOllamaModel: (model: string) => void;
 }
 
 export const SettingsTabContent: React.FC<SettingsTabContentProps> = ({
@@ -61,11 +81,20 @@ export const SettingsTabContent: React.FC<SettingsTabContentProps> = ({
   isElectron,
   aiProvider,
   aiMaskedKey,
-  aiStatus,
+  aiStatus: _aiStatus,
   aiCredentialStatus,
   aiServiceStatus,
+  aiLastErrorCategory,
   aiTesting,
+  aiSwitching,
   aiFeedback,
+  aiFeedbackTone,
+  ollamaModel,
+  ollamaModels,
+  ollamaCapability,
+  ollamaInspection,
+  ollamaLoading,
+  ollamaSelecting,
   onSelectCharacter,
   onMoodChange,
   onToggleAlwaysOnTop,
@@ -75,10 +104,12 @@ export const SettingsTabContent: React.FC<SettingsTabContentProps> = ({
   onToggleStartWithWindows,
   onToggleLowBatteryNotif,
   onLowBatteryThresholdChange,
-  onToggleAiProvider,
+  onSelectAiProvider,
   onTestAiConnection,
   onSaveAiCredential,
   onRemoveAiCredential,
+  onRefreshOllama,
+  onSelectOllamaModel,
 }) => {
   return (
     <div className="max-w-3xl space-y-8">
@@ -136,12 +167,23 @@ export const SettingsTabContent: React.FC<SettingsTabContentProps> = ({
         aiMaskedKey={aiMaskedKey}
         aiCredentialStatus={aiCredentialStatus}
         aiServiceStatus={aiServiceStatus}
+        aiLastErrorCategory={aiLastErrorCategory}
         aiTesting={aiTesting}
+        aiSwitching={aiSwitching}
         aiFeedback={aiFeedback}
-        onToggleAiProvider={onToggleAiProvider}
+        aiFeedbackTone={aiFeedbackTone}
+        ollamaModel={ollamaModel}
+        ollamaModels={ollamaModels}
+        ollamaCapability={ollamaCapability}
+        ollamaInspection={ollamaInspection}
+        ollamaLoading={ollamaLoading}
+        ollamaSelecting={ollamaSelecting}
+        onSelectProvider={onSelectAiProvider}
         onTestConnection={onTestAiConnection}
         onSaveCredential={onSaveAiCredential}
         onRemoveCredential={onRemoveAiCredential}
+        onRefreshOllama={onRefreshOllama}
+        onSelectOllamaModel={onSelectOllamaModel}
       />
     </div>
   );
