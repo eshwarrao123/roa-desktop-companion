@@ -372,7 +372,9 @@ export class AIService extends EventEmitter {
 
   public async removeCredential(): Promise<boolean> {
     await this.credentialStore.removeApiKey();
-    this.settingsStore.set('ai.provider', 'disabled');
+    if (this.settingsStore.get('ai.provider') === 'gemini') {
+      this.settingsStore.set('ai.provider', 'disabled');
+    }
 
     try {
       this.db
@@ -384,6 +386,7 @@ export class AIService extends EventEmitter {
       console.error('[AIService] Failed to clear provider metadata:', err);
     }
 
+    this.pushStatusToDashboard(await this.getStatus());
     return true;
   }
 

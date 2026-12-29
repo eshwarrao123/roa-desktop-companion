@@ -262,6 +262,8 @@ export const DashboardApp: React.FC = () => {
     if (!window.roa?.ai?.setProvider || aiSwitching || nextProvider === aiProviderRef.current) {
       return;
     }
+    const previousProvider = aiProviderRef.current;
+    aiProviderRef.current = nextProvider;
     setAiSwitching(true);
     setAiFeedback(null);
     try {
@@ -271,6 +273,7 @@ export const DashboardApp: React.FC = () => {
         void refreshOllamaRuntime();
       }
     } catch (err: any) {
+      aiProviderRef.current = previousProvider;
       setAiFeedbackTone('error');
       setAiFeedback(`Failed to switch AI provider: ${err?.message || 'Unknown error'}`);
     } finally {
@@ -280,6 +283,8 @@ export const DashboardApp: React.FC = () => {
 
   const handleSelectOllamaModel = async (model: string) => {
     if (!window.roa?.ai?.selectOllamaModel || ollamaSelecting || !model.trim()) return;
+    const previousModel = ollamaModelRef.current;
+    ollamaModelRef.current = model;
     setOllamaSelecting(true);
     setAiFeedback(null);
     try {
@@ -293,6 +298,7 @@ export const DashboardApp: React.FC = () => {
       setAiFeedbackTone('success');
       setAiFeedback(`Selected Ollama model "${model}".`);
     } catch (err: any) {
+      ollamaModelRef.current = previousModel;
       setAiFeedbackTone('error');
       setAiFeedback(err?.message || 'Unable to select the requested Ollama model.');
     } finally {

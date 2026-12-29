@@ -9,7 +9,7 @@ import {
   PetPositionSchema,
   PetState,
 } from '@shared/types/pet';
-import { AppSettings, SettingKey } from '@shared/types/settings';
+import { AppSettings, AppSettingsSchema, SettingKey } from '@shared/types/settings';
 import {
   CreateReminderInputSchema,
   UpdateReminderInputSchema,
@@ -439,8 +439,15 @@ export function registerIpcHandlers(
     return store.getAll();
   });
 
-  ipcMain.handle('roa:settings:set', async (_event, key: SettingKey, value: unknown) => {
-    store.set(key, value as AppSettings[SettingKey]);
+  ipcMain.handle('roa:settings:set', async (_event, rawKey: unknown, rawValue: unknown) => {
+    const keySchema = z.string().refine(
+      (k): k is SettingKey => Object.prototype.hasOwnProperty.call(AppSettingsSchema.shape, k),
+      { message: 'Unknown setting key' }
+    );
+    const key = keySchema.parse(rawKey);
+    const valueSchema = AppSettingsSchema.shape[key];
+    const validatedValue = valueSchema.parse(rawValue);
+    store.set(key, validatedValue as AppSettings[SettingKey]);
   });
 
   // Subscribe to settings changes and broadcast to all windows
