@@ -1,0 +1,136 @@
+{
+  "$schema": "../../../schemas/character-manifest.v2.schema.json",
+  "schemaVersion": 2,
+  "id": "synthetic-fixture",
+  "name": "Synthetic Fixture (Test Only)",
+  "description": "Minimal synthetic PNG fixture pack for automated schema and validator testing. Not production artwork.",
+  "author": "Automated Test Fixture",
+  "license": "Test-Only Synthetic Fixture (Not For Distribution)",
+  "version": "1.0.0",
+  "preview": "preview.png",
+  "accentColor": "#91C4A0",
+  "sprite": {
+    "frameWidth": 64,
+    "frameHeight": 64,
+    "pixelRatio": 2,
+    "layout": "horizontal",
+    "anchor": { "x": 0.5, "y": 0.92 },
+    "defaultFacing": "right"
+  },
+  "personality": {
+    "calm": 0.8,
+    "curious": 0.5
+  },
+  "supportedMoods": [
+    "idle",
+    "happy",
+    "sad",
+    "sleeping",
+    "thinking",
+    "excited",
+    "reminding",
+    "celebrating"
+  ],
+  "animations": {
+    "idle": {
+      "file": "idle.png",
+      "frames": 2,
+      "frameRate": 4,
+      "frameDurationsMs": [500, 120],
+      "loop": true,
+      "playbackDirection": "forward",
+      "reducedMotionFrame": 0
+    },
+    "walking": {
+      "file": "walking.png",
+      "frames": 2,
+      "frameRate": 8,
+      "loop": true,
+      "playbackDirection": "forward",
+      "nextState": "idle",
+      "reducedMotionFrame": 0
+    },
+    "sleeping": {
+      "file": "sleeping.png",
+      "frames": 2,
+      "frameRate": 2,
+      "loop": true,
+      "playbackDirection": "forward",
+      "reducedMotionFrame": 0
+    },
+    "happy": {
+      "file": "happy.png",
+      "frames": 2,
+      "frameRate": 8,
+      "loop": true,
+      "playbackDirection": "forward",
+      "nextState": "idle",
+      "reducedMotionFrame": 1
+    },
+    "sad": {
+      "file": "sad.png",
+      "frames": 2,
+      "frameRate": 5,
+      "loop": true,
+      "playbackDirection": "forward",
+      "nextState": "idle",
+      "reducedMotionFrame": 0
+    },
+    "thinking": {
+      "file": "thinking.png",
+      "frames": 2,
+      "frameRate": 5,
+      "loop": true,
+      "playbackDirection": "forward",
+      "nextState": "idle",
+      "reducedMotionFrame": 1
+    },
+    "excited": {
+      "file": "excited.png",
+      "frames": 2,
+      "frameRate": 10,
+      "loop": true,
+      "playbackDirection": "forward",
+      "nextState": "idle",
+      "reducedMotionFrame": 1
+    },
+    "reminding": {
+      "file": "reminding.png",
+      "frames": 2,
+      "frameRate": 6,
+      "loop": true,
+      "playbackDirection": "forward",
+      "defaultDurationMs": 8000,
+      "nextState": "idle",
+      "reducedMotionFrame": 0
+    },
+    "celebrating": {
+      "file": "celebrating.png",
+      "frames": 3,
+      "frameRate": 10,
+      "loop": false,
+      "playbackDirection": "forward",
+      "repeatCount": 1,
+      "holdLastFrame": true,
+      "defaultDurationMs": 5000,
+      "nextState": "idle",
+      "reducedMotionFrame": 2
+    }
+  },
+  "behaviors": {
+    "idleIntervalMs": [5000, 12000],
+    "walkProbability": 0.35,
+    "walkDistancePx": [80, 160],
+    "walkSpeedPxPerSec": 56
+  },
+  "fallbacks": {
+    "excited": "happy",
+    "celebrating": "happy",
+    "sad": "idle",
+    "thinking": "idle",
+    "reminding": "idle",
+    "walking": "idle",
+    "sleeping": "idle",
+    "happy": "idle"
+  }
+}

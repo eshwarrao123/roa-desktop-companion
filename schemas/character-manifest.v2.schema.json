@@ -1,0 +1,367 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://roa.app/schemas/character-manifest.v2.schema.json",
+  "title": "ROA Character Manifest v2",
+  "description": "Strict persisted manifest contract for ROA desktop companion character packs (M21.1 / M21.2a). Cross-field invariants that JSON Schema 2020-12 cannot express directly — frameDurationsMs.length === frames, reducedMotionFrame < frames, horizontal strip width (frameWidth * frames <= 4096), height <= 1024, fallback target existence, acyclic fallback chains, nextState existence, and supportedMoods resolvability — are enforced by CharacterManifestV2Schema in src/shared/types/pet.ts and scripts/validate-character-assets.mjs.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "id",
+    "name",
+    "description",
+    "author",
+    "license",
+    "version",
+    "preview",
+    "sprite",
+    "supportedMoods",
+    "animations"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional URI or relative path to this JSON Schema for editor validation."
+    },
+    "schemaVersion": {
+      "const": 2,
+      "description": "Manifest schema version. Persisted v2 manifests must set this to 2."
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$",
+      "description": "Unique lowercase kebab-case character identifier (3-64 characters). Must match the pack directory name."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 48,
+      "description": "Human-readable display name (e.g., \"Roa Cat\")."
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 280,
+      "description": "Short plain-language description of the companion."
+    },
+    "author": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 80,
+      "description": "Confirmed creator or copyright-holder attribution. Must not be invented; release validation rejects placeholders such as TBD/UNRESOLVED/PENDING."
+    },
+    "license": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 160,
+      "description": "Confirmed SPDX license identifier or ownership/redistribution statement. Release validation rejects unresolved placeholders."
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+$",
+      "description": "Character pack semantic version (MAJOR.MINOR.PATCH)."
+    },
+    "preview": {
+      "$ref": "#/$defs/assetFilename",
+      "description": "Safe relative filename for the static transparent preview image (.webp or .png)."
+    },
+    "sprite": {
+      "$ref": "#/$defs/spriteConfig",
+      "description": "Default frame dimensions, DPR scale, layout, anchor, and facing direction."
+    },
+    "accentColor": {
+      "type": "string",
+      "pattern": "^#[0-9A-Fa-f]{6}$",
+      "description": "Optional 6-digit hex color accent harmonizing with the Midnight Companion palette."
+    },
+    "personality": {
+      "$ref": "#/$defs/personality",
+      "description": "Optional trait map (up to 8 lowercase keys, values 0..1)."
+    },
+    "supportedMoods": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/petMood"
+      },
+      "contains": {
+        "const": "idle"
+      },
+      "description": "Subset of the 8 emotional PetMood values (excludes 'walking'). Must include 'idle' and contain no duplicates. Cross-field rule: each mood must resolve to an animation key directly or via fallbacks."
+    },
+    "animations": {
+      "type": "object",
+      "required": ["idle"],
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/animationDefinition"
+      },
+      "description": "Map of animation keys to horizontal strip definitions. Must always include 'idle'. Built-in release packs must include all 9 canonical animation keys."
+    },
+    "behaviors": {
+      "$ref": "#/$defs/behaviorParams",
+      "description": "Optional autonomous wandering and cadence parameters."
+    },
+    "fallbacks": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+      },
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+      },
+      "description": "Optional explicit state-to-fallback animation map. Cross-field rules (Zod): every target must exist in animations, and chains must be acyclic."
+    }
+  },
+  "$defs": {
+    "petMood": {
+      "type": "string",
+      "enum": [
+        "idle",
+        "happy",
+        "sad",
+        "sleeping",
+        "thinking",
+        "excited",
+        "reminding",
+        "celebrating"
+      ],
+      "description": "Eight canonical emotional moods. Excludes 'walking', which is a behavior/animation state."
+    },
+    "petAnimation": {
+      "type": "string",
+      "enum": [
+        "idle",
+        "walking",
+        "sleeping",
+        "happy",
+        "sad",
+        "thinking",
+        "excited",
+        "reminding",
+        "celebrating"
+      ],
+      "description": "Nine canonical animation keys."
+    },
+    "assetFilename": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]*\\.(webp|png)$",
+      "description": "Safe relative asset filename with lowercase ASCII letters, digits, underscores, or hyphens, ending in .webp or .png. No directories, slashes, or traversal sequences."
+    },
+    "anchor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["x", "y"],
+      "properties": {
+        "x": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "y": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      },
+      "description": "Normalized ground anchor coordinates (default { x: 0.5, y: 0.92 })."
+    },
+    "frameSize": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["width", "height"],
+      "properties": {
+        "width": {
+          "type": "integer",
+          "minimum": 64,
+          "maximum": 512
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 64,
+          "maximum": 512
+        }
+      },
+      "description": "Single frame pixel dimensions (64-512 px per side)."
+    },
+    "spriteConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "frameWidth",
+        "frameHeight",
+        "pixelRatio",
+        "layout",
+        "anchor",
+        "defaultFacing"
+      ],
+      "properties": {
+        "frameWidth": {
+          "type": "integer",
+          "minimum": 64,
+          "maximum": 512
+        },
+        "frameHeight": {
+          "type": "integer",
+          "minimum": 64,
+          "maximum": 512
+        },
+        "pixelRatio": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 4
+        },
+        "layout": {
+          "const": "horizontal"
+        },
+        "anchor": {
+          "$ref": "#/$defs/anchor"
+        },
+        "defaultFacing": {
+          "type": "string",
+          "enum": ["right", "left"]
+        }
+      }
+    },
+    "animationDefinition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file", "frames", "frameRate", "loop"],
+      "properties": {
+        "file": {
+          "$ref": "#/$defs/assetFilename"
+        },
+        "frames": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 32,
+          "description": "Cross-field rule (Zod): effective frameWidth * frames must be <= 4096 px."
+        },
+        "frameRate": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 30
+        },
+        "frameDurationsMs": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "number",
+            "minimum": 30,
+            "maximum": 5000
+          },
+          "description": "Optional per-frame hold durations (ms). Cross-field rule (Zod): length must equal frames."
+        },
+        "loop": {
+          "type": "boolean"
+        },
+        "playbackDirection": {
+          "type": "string",
+          "enum": ["forward", "reverse", "pingpong"],
+          "default": "forward"
+        },
+        "repeatCount": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5
+        },
+        "holdLastFrame": {
+          "type": "boolean"
+        },
+        "frameSize": {
+          "$ref": "#/$defs/frameSize"
+        },
+        "anchor": {
+          "$ref": "#/$defs/anchor"
+        },
+        "nextState": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,31}$",
+          "description": "Optional state key returned to after playback completes. Cross-field rule (Zod): must exist in animations."
+        },
+        "defaultDurationMs": {
+          "type": "integer",
+          "minimum": 500,
+          "maximum": 60000
+        },
+        "reducedMotionFrame": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Representative static frame index under prefers-reduced-motion. Cross-field rule (Zod): must be < frames."
+        }
+      }
+    },
+    "personality": {
+      "type": "object",
+      "maxProperties": 8,
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9_]{0,31}$"
+      },
+      "additionalProperties": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1
+      }
+    },
+    "rangeTuple": {
+      "type": "array",
+      "prefixItems": [
+        {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      ],
+      "items": false,
+      "minItems": 2,
+      "maxItems": 2,
+      "description": "Two-element positive [min, max] range tuple. Cross-field rule (Zod): max >= min."
+    },
+    "behaviorParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "idleIntervalMs": {
+          "$ref": "#/$defs/rangeTuple"
+        },
+        "walkProbability": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "walkDistancePx": {
+          "$ref": "#/$defs/rangeTuple"
+        },
+        "walkSpeedPxPerSec": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 500
+        },
+        "ambientNapProbability": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "ambientThinkingProbability": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "speechIntervalMs": {
+          "$ref": "#/$defs/rangeTuple"
+        },
+        "reducedMotionDefault": {
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}

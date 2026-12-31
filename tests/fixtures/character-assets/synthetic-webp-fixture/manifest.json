@@ -1,0 +1,33 @@
+{
+  "$schema": "../../../schemas/character-manifest.v2.schema.json",
+  "schemaVersion": 2,
+  "id": "synthetic-webp-fixture",
+  "name": "Synthetic WebP Fixture (Test Only)",
+  "description": "Minimal synthetic lossless RGBA WebP fixture exercising WebP chunk inspection and explicit fallbacks. Not production artwork.",
+  "author": "Automated Test Fixture",
+  "license": "Test-Only Synthetic Fixture (Not For Distribution)",
+  "version": "1.0.0",
+  "preview": "preview.webp",
+  "sprite": {
+    "frameWidth": 64,
+    "frameHeight": 64,
+    "pixelRatio": 2,
+    "layout": "horizontal",
+    "anchor": { "x": 0.5, "y": 0.92 },
+    "defaultFacing": "right"
+  },
+  "supportedMoods": ["idle", "happy", "sad"],
+  "animations": {
+    "idle": {
+      "file": "idle.webp",
+      "frames": 2,
+      "frameRate": 4,
+      "loop": true,
+      "reducedMotionFrame": 0
+    }
+  },
+  "fallbacks": {
+    "happy": "idle",
+    "sad": "idle"
+  }
+}
