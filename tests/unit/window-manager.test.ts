@@ -1,6 +1,8 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import type Database from 'better-sqlite3';
-import { WindowManager } from '../../src/main/window-manager';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { WindowManager, isAllowedAppNavigationUrl } from '../../src/main/window-manager';
 import { SettingsStore } from '../../src/main/services/settings-store';
 
 // Mock Electron
@@ -214,5 +216,77 @@ describe('WindowManager', () => {
     expect(() => windowManager.resetPetPosition()).not.toThrow();
     expect(() => windowManager.setPetAlwaysOnTop(true)).not.toThrow();
     expect(() => windowManager.setPetClickThrough(true)).not.toThrow();
+  });
+});
+
+describe('WindowManager Security & Navigation Boundary', () => {
+  const indexPath = path.resolve('out/renderer/index.html');
+  const indexFileUrl = pathToFileURL(indexPath).href;
+
+  it('registers popup deny, will-attach-webview, will-navigate, and will-redirect guards on both windows', () => {
+    const settingsDb = new Map<string, any>();
+    const mockDb = {
+      prepare: (sql: string) => {
+        if (sql.includes('SELECT key, value_json FROM settings')) return { all: () => [] };
+        if (sql.includes('INSERT INTO settings')) {
+          return { run: (k: string, v: string, t: number) => settingsDb.set(k, { key: k, value_json: v, updated_at: t }) };
+        }
+        return { run: () => ({ changes: 1 }), get: () => undefined, all: () => [] };
+      },
+    } as unknown as Database.Database;
+    const wm = new WindowManager(new SettingsStore(mockDb));
+
+    const prevDevUrl = process.env['ELECTRON_RENDERER_URL'];
+    delete process.env['ELECTRON_RENDERER_URL'];
+    try {
+      for (const win of [wm.createPetWindow(), wm.createDashboardWindow()]) {
+        const openHandlerMock = win.webContents.setWindowOpenHandler as ReturnType<typeof vi.fn>;
+        expect(openHandlerMock).toHaveBeenCalledTimes(1);
+        const handler = openHandlerMock.mock.calls[0][0];
+        expect(handler({ url: 'https://evil.example/' })).toEqual({ action: 'deny' });
+
+        const onMock = win.webContents.on as ReturnType<typeof vi.fn>;
+        const events = onMock.mock.calls.map((c) => c[0]);
+        expect(events).toContain('will-attach-webview');
+        expect(events).toContain('will-navigate');
+        expect(events).toContain('will-redirect');
+
+        const navCall = onMock.mock.calls.find((c) => c[0] === 'will-navigate');
+        const preventDefault = vi.fn();
+        navCall![1]({ preventDefault }, 'https://evil.example/');
+        expect(preventDefault).toHaveBeenCalledTimes(1);
+
+        const navLocalhost = vi.fn();
+        navCall![1]({ preventDefault: navLocalhost }, 'http://localhost:9999/');
+        expect(navLocalhost).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      if (prevDevUrl === undefined) delete process.env['ELECTRON_RENDERER_URL'];
+      else process.env['ELECTRON_RENDERER_URL'] = prevDevUrl;
+    }
+  });
+
+  it('enforces exact origin matching in development mode (blocks localhost prefix bypass)', () => {
+    const devUrl = 'http://localhost:5173';
+    expect(isAllowedAppNavigationUrl('http://localhost:5173/#/pet', devUrl, indexPath)).toBe(true);
+    expect(isAllowedAppNavigationUrl('http://localhost:5173/#/dashboard', devUrl, indexPath)).toBe(true);
+    expect(isAllowedAppNavigationUrl('http://localhost.attacker.example/', devUrl, indexPath)).toBe(false);
+    expect(isAllowedAppNavigationUrl('http://127.0.0.1.attacker.example/', devUrl, indexPath)).toBe(false);
+    expect(isAllowedAppNavigationUrl('http://localhost:9999/', devUrl, indexPath)).toBe(false);
+    expect(isAllowedAppNavigationUrl('https://attacker.example/', devUrl, indexPath)).toBe(false);
+    expect(isAllowedAppNavigationUrl(indexFileUrl, devUrl, indexPath)).toBe(false);
+  });
+
+  it('enforces exact bundled renderer file path in packaged mode', () => {
+    expect(isAllowedAppNavigationUrl(`${indexFileUrl}#/pet`, undefined, indexPath)).toBe(true);
+    expect(isAllowedAppNavigationUrl(`${indexFileUrl}#/dashboard`, undefined, indexPath)).toBe(true);
+    expect(isAllowedAppNavigationUrl('http://localhost:5173/', undefined, indexPath)).toBe(false);
+    expect(isAllowedAppNavigationUrl('http://127.0.0.1:8080/', undefined, indexPath)).toBe(false);
+    expect(isAllowedAppNavigationUrl('https://example.com/', undefined, indexPath)).toBe(false);
+    expect(isAllowedAppNavigationUrl(`${indexFileUrl}?evil=1`, undefined, indexPath)).toBe(false);
+    expect(
+      isAllowedAppNavigationUrl(pathToFileURL(path.resolve('other.html')).href, undefined, indexPath)
+    ).toBe(false);
+    expect(isAllowedAppNavigationUrl('not-a-valid-url', undefined, indexPath)).toBe(false);
   });
 });
