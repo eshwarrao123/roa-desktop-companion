@@ -1,7 +1,60 @@
 import { BrowserWindow, screen, app } from 'electron';
 import path from 'path';
+import { fileURLToPath } from 'url';
 import { PetPosition } from '@shared/types/pet';
 import { SettingsStore, getSettingsStore } from './services/settings-store';
+
+/**
+ * Strictly checks whether a navigation/redirect target URL belongs to the
+ * application's intended renderer document.
+ *
+ * - Development mode (`devUrl` provided): exact origin match (scheme + host + port).
+ *   Prevents prefix bypasses like `http://localhost.attacker.example/`.
+ * - Packaged mode (`devUrl` absent): exact match against the bundled renderer
+ *   `index.html` file path. Rejects arbitrary `file://`, `localhost`, and remote URLs.
+ */
+export function isAllowedAppNavigationUrl(
+  targetUrl: string,
+  devUrl: string | undefined,
+  packagedIndexPath: string
+): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(targetUrl);
+  } catch {
+    return false;
+  }
+
+  if (devUrl) {
+    let allowedOrigin: string;
+    try {
+      allowedOrigin = new URL(devUrl).origin;
+    } catch {
+      return false;
+    }
+    return parsed.origin === allowedOrigin;
+  }
+
+  if (parsed.protocol !== 'file:') {
+    return false;
+  }
+  if (parsed.hostname !== '' || parsed.search !== '') {
+    return false;
+  }
+
+  try {
+    // Strip hash before converting file URL to a filesystem path
+    const withoutHash = new URL(parsed.href);
+    withoutHash.hash = '';
+    const resolvedTarget = path.resolve(fileURLToPath(withoutHash));
+    const resolvedAllowed = path.resolve(packagedIndexPath);
+    return process.platform === 'win32'
+      ? resolvedTarget.toLowerCase() === resolvedAllowed.toLowerCase()
+      : resolvedTarget === resolvedAllowed;
+  } catch {
+    return false;
+  }
+}
 
 export class WindowManager {
   private petWindow: BrowserWindow | null = null;
@@ -67,6 +120,7 @@ export class WindowManager {
         contextIsolation: true,
         nodeIntegration: false,
         sandbox: true,
+        webviewTag: false,
         preload: path.join(__dirname, '../preload/index.js'),
       },
     });
@@ -118,6 +172,7 @@ export class WindowManager {
         contextIsolation: true,
         nodeIntegration: false,
         sandbox: true,
+        webviewTag: false,
         preload: path.join(__dirname, '../preload/index.js'),
       },
     });
@@ -200,18 +255,27 @@ export class WindowManager {
   }
 
   private applySecurityPolicy(win: BrowserWindow): void {
-    // Prevent opening new windows (target="_blank" or window.open)
+    const rendererIndexPath = path.join(__dirname, '../renderer/index.html');
+    const guardNavigation = (event: Electron.Event, url: string): void => {
+      const devUrl = process.env['ELECTRON_RENDERER_URL'];
+      if (!isAllowedAppNavigationUrl(url, devUrl, rendererIndexPath)) {
+        event.preventDefault();
+      }
+    };
+
+    // Prevent opening any new/popup windows (no remote or unapproved content)
     win.webContents.setWindowOpenHandler(() => {
       return { action: 'deny' };
     });
 
-    // Prevent navigation to external sites
-    win.webContents.on('will-navigate', (event, url) => {
-      const isLocal = url.startsWith('file://') || url.startsWith('http://localhost') || url.startsWith('http://127.0.0.1');
-      if (!isLocal) {
-        event.preventDefault();
-      }
+    // Prevent embedding <webview> tags inside the shared session
+    win.webContents.on('will-attach-webview', (event) => {
+      event.preventDefault();
     });
+
+    // Lock navigation and redirects strictly to the intended application origin/file
+    win.webContents.on('will-navigate', guardNavigation);
+    win.webContents.on('will-redirect', guardNavigation);
   }
 
   private loadRenderer(win: BrowserWindow, view: 'pet' | 'dashboard'): void {
