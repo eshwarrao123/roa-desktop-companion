@@ -6,6 +6,10 @@ import { app, BrowserWindow } from 'electron';
 import { initDb, closeDb } from './db';
 import { getSettingsStore } from './services/settings-store';
 import { getCharacterRegistry } from './services/character-registry';
+import {
+  registerRoaAssetScheme,
+  installRoaAssetProtocolHandler,
+} from './services/character-asset-protocol';
 import { getWindowManager } from './window-manager';
 import { getTrayManager } from './tray';
 import { registerIpcHandlers } from './ipc/handlers';
@@ -22,6 +26,9 @@ if (!gotTheLock) {
   console.log('[Main] Another instance is already running. Quitting.');
   app.quit();
 } else {
+  // Register privileged custom scheme synchronously ONCE before app emits 'ready'
+  registerRoaAssetScheme();
+
   let isQuitting = false;
   (app as unknown as { isQuitting: boolean }).isQuitting = false;
 
@@ -45,6 +52,9 @@ if (!gotTheLock) {
     // 2. Initialize Settings & Character Registry
     const settingsStore = getSettingsStore();
     const characterRegistry = getCharacterRegistry(settingsStore);
+
+    // 2b. Install secure roa-asset:// protocol handler on default session before creating windows
+    installRoaAssetProtocolHandler(characterRegistry);
 
     // 3. Initialize Window Manager
     const windowManager = getWindowManager(settingsStore);
