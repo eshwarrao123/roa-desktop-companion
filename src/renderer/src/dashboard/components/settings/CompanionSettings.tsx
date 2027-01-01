@@ -23,11 +23,14 @@ export interface CompanionSettingsProps {
   onResetPosition: () => void;
 }
 
-const moodOptions: { value: PetMood; label: string }[] = [
+export const COMPANION_MOOD_OPTIONS: { value: PetMood; label: string }[] = [
   { value: 'idle', label: 'Idle' },
   { value: 'happy', label: 'Happy' },
+  { value: 'sad', label: 'Sad' },
   { value: 'sleeping', label: 'Sleeping' },
   { value: 'thinking', label: 'Thinking' },
+  { value: 'excited', label: 'Excited' },
+  { value: 'reminding', label: 'Reminding' },
   { value: 'celebrating', label: 'Celebrating' },
 ];
 
@@ -76,7 +79,7 @@ export const CompanionSettings: React.FC<CompanionSettingsProps> = ({
                 <div className="space-y-2.5">
                   {/* Character Preview */}
                   <div className="w-[120px] h-[120px] mx-auto rounded-roa-preview bg-roa-canvas border border-roa-border flex items-center justify-center overflow-hidden">
-                    <CharacterPreview characterId={char.id} size={120} />
+                    <CharacterPreview character={char} size={120} />
                   </div>
                   
                   {/* Character Info */}
@@ -110,7 +113,7 @@ export const CompanionSettings: React.FC<CompanionSettingsProps> = ({
           onChange={(e) => onMoodChange(e.target.value as PetMood)}
           className="w-full px-3 py-2.5 text-sm bg-roa-raised border border-roa-border rounded-roa text-roa-text-primary focus:outline-none focus:border-roa-sage focus:ring-1 focus:ring-roa-sage"
         >
-          {moodOptions.map((option) => (
+          {COMPANION_MOOD_OPTIONS.map((option) => (
             <option key={option.value} value={option.value}>
               {option.label}
             </option>

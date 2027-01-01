@@ -1,6 +1,7 @@
 import React from 'react';
-import { CharacterManifest } from '@shared/types/pet';
+import type { CharacterManifest } from '@shared/types/pet';
 import { Check, Sparkles } from 'lucide-react';
+import { CharacterPreview } from './ui/CharacterPreview';
 
 interface CharacterCardProps {
   character: CharacterManifest;
@@ -13,7 +14,7 @@ export const CharacterCard: React.FC<CharacterCardProps> = ({
   isActive,
   onSelect,
 }) => {
-  const isCat = character.id === 'roa-cat';
+  const hasAuthor = typeof character.author === 'string' && character.author.trim().length > 0;
 
   return (
     <div
@@ -27,8 +28,8 @@ export const CharacterCard: React.FC<CharacterCardProps> = ({
         {/* Header */}
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="w-12 h-12 rounded-roa-preview flex items-center justify-center text-2xl font-bold border border-roa-border bg-roa-canvas">
-              {isCat ? '🐱' : '🐰'}
+            <div className="w-12 h-12 rounded-roa-preview flex items-center justify-center border border-roa-border bg-roa-canvas overflow-hidden shrink-0">
+              <CharacterPreview character={character} size={48} />
             </div>
             <div>
               <div className="flex items-center gap-1.5">
@@ -39,7 +40,9 @@ export const CharacterCard: React.FC<CharacterCardProps> = ({
                   v{character.version}
                 </span>
               </div>
-              <p className="text-[11px] text-roa-text-muted">By {character.author}</p>
+              {hasAuthor && (
+                <p className="text-[11px] text-roa-text-muted">By {character.author}</p>
+              )}
             </div>
           </div>
 

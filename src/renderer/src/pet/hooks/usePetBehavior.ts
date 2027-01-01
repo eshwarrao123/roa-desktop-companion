@@ -6,6 +6,7 @@ interface UsePetBehaviorProps {
   currentMood: PetMood;
   isDragging: boolean;
   hasActiveReminder: boolean;
+  reducedMotion?: boolean;
   onMoodChange: (mood: PetMood) => void;
 }
 
@@ -14,6 +15,7 @@ export function usePetBehavior({
   currentMood,
   isDragging,
   hasActiveReminder,
+  reducedMotion = false,
   onMoodChange,
 }: UsePetBehaviorProps) {
   const [behavior, setBehavior] = useState<PetBehavior>('idle');
@@ -36,7 +38,7 @@ export function usePetBehavior({
   // Start walking routine
   const startWalking = useCallback(
     async (distancePx: number, initialDir: 1 | -1) => {
-      if (isDragging || hasActiveReminder || currentMood === 'sleeping') return;
+      if (isDragging || hasActiveReminder || reducedMotion || currentMood === 'sleeping') return;
 
       stopWalking();
       setBehavior('walking');
@@ -84,13 +86,13 @@ export function usePetBehavior({
         }
       }, 50);
     },
-    [isDragging, hasActiveReminder, currentMood, stopWalking]
+    [isDragging, hasActiveReminder, reducedMotion, currentMood, stopWalking]
   );
 
   // Autonomous behavior loop
   useEffect(() => {
-    // If dragging or reminder active, pause autonomous transitions
-    if (isDragging || hasActiveReminder) {
+    // If dragging, reminder active, or reduced motion enabled, pause autonomous transitions
+    if (isDragging || hasActiveReminder || reducedMotion) {
       stopWalking();
       return;
     }
@@ -149,6 +151,7 @@ export function usePetBehavior({
     behavior,
     isDragging,
     hasActiveReminder,
+    reducedMotion,
     onMoodChange,
     startWalking,
     stopWalking,

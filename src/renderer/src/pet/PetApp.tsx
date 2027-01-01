@@ -10,6 +10,21 @@ export const PetApp: React.FC = () => {
   const [mood, setMood] = useState<PetMood>('idle');
   const [activeReminder, setActiveReminder] = useState<Reminder | null>(null);
   const [isDragging, setIsDragging] = useState(false);
+  const [reducedMotion, setReducedMotion] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      : false
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return;
+    }
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const onChange = (event: MediaQueryListEvent) => setReducedMotion(event.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
 
   const handleMoodChange = useCallback((newMood: PetMood) => {
     setMood(newMood);
@@ -21,6 +36,7 @@ export const PetApp: React.FC = () => {
     currentMood: mood,
     isDragging,
     hasActiveReminder: Boolean(activeReminder),
+    reducedMotion,
     onMoodChange: handleMoodChange,
   });
 
@@ -181,7 +197,11 @@ export const PetApp: React.FC = () => {
       <div className="relative flex flex-col items-center gap-2">
         {/* Contextual Text - Minimal and Close to Character */}
         {contextMessage && (
-          <div className="absolute -top-8 left-1/2 -translate-x-1/2 z-50 non-draggable">
+          <div
+            role="status"
+            aria-live="polite"
+            className="absolute -top-8 left-1/2 -translate-x-1/2 z-50 non-draggable"
+          >
             <div className="relative bg-roa-surface rounded-md px-2.5 py-1.5 shadow-lg border border-roa-border">
               <div className="text-[11px] leading-tight font-medium text-roa-text-primary truncate max-w-[160px]">
                 {contextMessage}
@@ -206,6 +226,7 @@ export const PetApp: React.FC = () => {
           mood={mood}
           behavior={behavior}
           walkDirection={walkDirection}
+          reminderTitle={activeReminder?.title ?? null}
         />
       </div>
     </div>

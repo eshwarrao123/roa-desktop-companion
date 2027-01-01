@@ -92,11 +92,26 @@ function checkContainedRegularFile(
 }
 
 /**
- * Projects a NormalizedCharacterManifest back to the legacy-compatible
- * CharacterManifest shape consumed by existing IPC handlers and renderer views.
- * Never fabricates missing `author` or `license` metadata.
+ * Safe, backward-compatible renderer-facing extension of CharacterManifest.
+ * Never exposes `baseDir`, absolute filesystem paths, allowlists, or internal registry state.
  */
-function toLegacyCompatibleManifest(normalized: NormalizedCharacterManifest): CharacterManifest {
+export interface RendererCharacterManifest extends CharacterManifest {
+  packStatus: CharacterPackStatus;
+  previewAvailable: boolean;
+  normalized?: NormalizedCharacterManifest;
+}
+
+/**
+ * Projects a NormalizedCharacterManifest back to the legacy-compatible
+ * CharacterManifest shape consumed by existing IPC handlers and renderer views,
+ * plus safe read-only pack-health metadata for M21.2d fallback gating.
+ * Never fabricates missing `author` or `license` metadata and never exposes paths.
+ */
+function toLegacyCompatibleManifest(
+  normalized: NormalizedCharacterManifest,
+  packStatus: CharacterPackStatus,
+  missingFiles: readonly string[]
+): RendererCharacterManifest {
   const animations: CharacterManifest['animations'] = {};
   for (const [key, anim] of Object.entries(normalized.animations)) {
     animations[key] = {
@@ -152,10 +167,13 @@ function toLegacyCompatibleManifest(normalized: NormalizedCharacterManifest): Ch
           },
         }
       : {}),
+    packStatus,
+    previewAvailable: !missingFiles.includes(normalized.preview),
+    normalized,
   };
 }
 
-function createMinimalFallbackManifest(): CharacterManifest {
+function createMinimalFallbackManifest(): RendererCharacterManifest {
   return {
     id: 'roa-cat',
     name: 'Roa Cat',
@@ -167,6 +185,8 @@ function createMinimalFallbackManifest(): CharacterManifest {
       idle: { file: 'idle.png', frames: 4, frameRate: 4, loop: true },
     },
     moods: ['idle'],
+    packStatus: 'invalid',
+    previewAvailable: false,
   };
 }
 
@@ -332,7 +352,10 @@ export class CharacterRegistry {
     };
 
     this.records.set(normalized.id, record);
-    this.characters.set(normalized.id, toLegacyCompatibleManifest(normalized));
+    this.characters.set(
+      normalized.id,
+      toLegacyCompatibleManifest(normalized, status, missingFiles)
+    );
   }
 
   public getRecord(id: string): RegisteredCharacterRecord | null {

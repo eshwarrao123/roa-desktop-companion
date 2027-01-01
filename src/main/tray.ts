@@ -5,6 +5,17 @@ import { PetMood } from '@shared/types/pet';
 import { WindowManager, getWindowManager } from './window-manager';
 import { SettingsStore, getSettingsStore } from './services/settings-store';
 
+export const TRAY_MOOD_OPTIONS: ReadonlyArray<{ value: PetMood; label: string }> = [
+  { value: 'idle', label: 'Idle' },
+  { value: 'happy', label: 'Happy' },
+  { value: 'sad', label: 'Sad' },
+  { value: 'sleeping', label: 'Sleeping' },
+  { value: 'thinking', label: 'Thinking' },
+  { value: 'excited', label: 'Excited' },
+  { value: 'reminding', label: 'Reminding' },
+  { value: 'celebrating', label: 'Celebrating' },
+];
+
 export class TrayManager {
   private tray: Tray | null = null;
   private windowManager: WindowManager;
@@ -90,26 +101,12 @@ export class TrayManager {
       },
       {
         label: 'Pet Mood',
-        submenu: [
-          {
-            label: 'Idle',
-            type: 'radio',
-            checked: currentMood === 'idle',
-            click: () => this.setMood('idle'),
-          },
-          {
-            label: 'Happy',
-            type: 'radio',
-            checked: currentMood === 'happy',
-            click: () => this.setMood('happy'),
-          },
-          {
-            label: 'Sleeping',
-            type: 'radio',
-            checked: currentMood === 'sleeping',
-            click: () => this.setMood('sleeping'),
-          },
-        ],
+        submenu: TRAY_MOOD_OPTIONS.map((option) => ({
+          label: option.label,
+          type: 'radio' as const,
+          checked: currentMood === option.value,
+          click: () => this.setMood(option.value),
+        })),
       },
       { type: 'separator' },
       {
